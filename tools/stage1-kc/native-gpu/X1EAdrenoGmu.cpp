@@ -1371,7 +1371,7 @@ static void gpuDcvsThread(void *, wait_result_t)
                 } else {
                     uint64_t inputAgeNs = 0ULL;
                     absolutetime_to_nanoseconds(now - lastIn, &inputAgeNs);
-                    inputActive = (inputAgeNs <= 550000000ULL);
+                    inputActive = (inputAgeNs <= 250000000ULL);
                 }
             }
         }
@@ -1502,9 +1502,10 @@ static void gpuDcvsThread(void *, wait_result_t)
         uint32_t want = dec.wantOpp;
         const uint32_t sampleBusyPct = dtNs ? static_cast<uint32_t>((busyNs * 100ULL) / dtNs) : 0u;
         // Under preempt=3, all non-WindowServer UI apps share Ring 1 with compute workloads.
-        // Only trigger full compute boost on real compute bursts (>=4 submits/10ms) or heavy GPU busy (>=55%),
-        // preventing light animated desktop apps from pinning 1250 MHz and starving CPU multi-core power budget.
-        const bool realComputeBurst = (computeDelta >= 4ULL) || (computeDelta > 0ULL && sampleBusyPct >= 55u);
+        // Only trigger full compute boost on real compute bursts (>=4 submits/10ms with >=25% GPU busy)
+        // or heavy GPU busy (>=55%), preventing light animated desktop apps from pinning 1250 MHz.
+        const bool realComputeBurst = (computeDelta >= 4ULL && sampleBusyPct >= 25u) ||
+                                      (computeDelta > 0ULL && sampleBusyPct >= 55u);
         if (realComputeBurst) {
             lastComputeNs = nowNs;
             hasLastCompute = true;
@@ -1516,21 +1517,15 @@ static void gpuDcvsThread(void *, wait_result_t)
                 want = floorOpp;
             dcvsState.downCount = 0u;
         }
-        if (inputActive && rtLock == 0) {
-            // Active mouse/trackpad/keyboard interaction: instantly lift to effMaxOpp (1250 MHz) for 90Hz fluidity.
-            const uint32_t inputFloor = effMaxOpp;
-            if (want < inputFloor) {
-                want = inputFloor;
-                dcvsState.downCount = 0u;
-            }
-        } else if (animActive && rtLock == 0) {
-            // 5.36: Sustained UI animation (>=25fps for >=30ms, e.g. inertial scroll / Mission Control / Space switch):
-            // keep >= 1100 MHz (or 1250 MHz under heavy blur/compositing >= 30% GPU busy) to prevent 90Hz->45Hz drops.
-            const uint32_t animFloor = (sampleBusyPct >= 30u)
+        if ((inputActive || animActive) && rtLock == 0 && rtAnimOpp > 0) {
+            // Active HID input (250ms) or sustained UI animation (>=25fps for >=30ms):
+            // hold responsive floor (rtAnimOpp, e.g. 687 MHz) and lift to effMaxOpp (1250 MHz)
+            // when GPU load reaches >= 30% (heavy blur/compositing/Mission Control).
+            const uint32_t uiFloor = (sampleBusyPct >= 30u)
                 ? effMaxOpp
                 : x1e_dcvs::clampOpp(static_cast<uint32_t>(rtAnimOpp), minOpp, effMaxOpp);
-            if (want < animFloor) {
-                want = animFloor;
+            if (want < uiFloor) {
+                want = uiFloor;
                 dcvsState.downCount = 0u;
             }
         }

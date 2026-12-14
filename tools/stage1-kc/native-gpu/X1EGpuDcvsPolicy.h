@@ -172,9 +172,12 @@ static inline X1EDcvsDecision x1eDcvsStep(const uint32_t *mhzTable, uint32_t opp
 
     if (swapActive) {
         const uint32_t swapFloor = clampOpp(rawParams.swapFloorOpp, minOpp, maxOpp);
-        if (want < swapFloor)
+        if (want < swapFloor) {
             want = swapFloor;
-        st.downCount = 0u;
+            // Only reset down-step hysteresis when the floor actually lifts wantOpp;
+            // otherwise allow frequencies above swapFloor (e.g. 1250 MHz) to step down cleanly.
+            st.downCount = 0u;
+        }
         out.swapFloorActive = true;
     }
 
