@@ -36,6 +36,7 @@
 #include "X1EDpuPcc.h"
 #include "X1EDpu10Bit.h"
 #include "X1ECpuFreq.h"
+#include "X1ECpuFreqPolicy.h"
 #include "X1EMemlat.h"
 #include "X1ETsens.h"
 #include "X1EYogaEC.h"
@@ -1547,7 +1548,8 @@ static uint32_t gX1ECpuMaxKhz = 3417600u;
 static uint32_t gX1ECpuSustainedKhz = 3417600u;
 static uint32_t gX1ECpuSustainedLvl = 0u;
 static uint32_t gX1ECpuFreqMult = 1u; // kHz per perf_level unit (computed from sustained_freq / sustained_level)
-static int gX1ECpuFreqGov = 0;        // 0=manual, 1=dynamic, 2=max, 3=cluster-dvfs+tsens
+static int gX1ECpuFreqGov = 0;        // 0=manual, 1=dynamic, 2=max, 3=cluster-dvfs+tsens, 4=schedutil+tsens
+static x1e_cpufreq_policy::X1ESchedutilState gX1ESchedutilState = {};
 static bool gX1ECpuFreqReady = false;
 static thread_call_t gX1ECpuGovCall = nullptr;
 static uint64_t gX1ECpuGovLastFrames = 0u;
@@ -1948,7 +1950,8 @@ static int gX1EInputBoost = 1;
 
 static void x1eWakeCpuGovAsync(void)
 {
-    if (gX1ECpuGovCall && __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_RELAXED) == 3)
+    const int gov = __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_RELAXED);
+    if (gX1ECpuGovCall && (gov == 3 || gov == 4))
         thread_call_enter(gX1ECpuGovCall);
 }
 
@@ -2027,13 +2030,16 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
     X1EPlatformShared *shared = x1ePlatformShared();
     const bool boostEnabled = (__atomic_load_n(&gX1EInputBoost, __ATOMIC_RELAXED) != 0);
     bool inputBoost = false;
-    if (gov == 3 && shared && boostEnabled) {
+    if ((gov == 3 || gov == 4) && shared && boostEnabled) {
         const uint64_t lastIn = __atomic_load_n(&shared->lastUserInputAbs, __ATOMIC_ACQUIRE);
         const uint64_t nowAbs = mach_absolute_time();
         if (lastIn != 0ULL && nowAbs >= lastIn) {
             uint64_t dtNs = 0ULL;
             absolutetime_to_nanoseconds(nowAbs - lastIn, &dtNs);
-            if (dtNs <= 550000000ULL)
+            // gov=4 (schedutil) uses a short 120 ms HID assist window on the busiest cluster only;
+            // gov=3 preserves the original 550 ms boost window unchanged.
+            const uint64_t boostWindowNs = (gov == 4) ? 120000000ULL : 550000000ULL;
+            if (dtNs <= boostWindowNs)
                 inputBoost = true;
         }
     }
@@ -2062,9 +2068,11 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
     }
     const bool animBoost = (gX1ECpuAnimStreak >= 3u);
 
-    if (gov == 3) {
+    if (gov == 3 || gov == 4) {
         uint32_t maxU[3] = { 0u, 0u, 0u };
         uint32_t sumU[3] = { 0u, 0u, 0u };
+        uint32_t maxU1024[3] = { 0u, 0u, 0u };
+        uint32_t sumU1024[3] = { 0u, 0u, 0u };
         bool okSample = true;
         for (uint32_t c = 0; c < 12u; ++c) {
             uint64_t b = 0, idl = 0;
@@ -2078,9 +2086,13 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
                 uint64_t tot = db + di;
                 uint32_t u = (tot > 0ULL) ? static_cast<uint32_t>((db * 100ULL) / tot) : 0u;
                 if (u > 100u) u = 100u;
+                uint32_t u1024 = (tot > 0ULL) ? static_cast<uint32_t>((db * 1024ULL) / tot) : 0u;
+                if (u1024 > 1024u) u1024 = 1024u;
                 uint32_t d = c >> 2;
                 if (u > maxU[d]) maxU[d] = u;
                 sumU[d] += u;
+                if (u1024 > maxU1024[d]) maxU1024[d] = u1024;
+                sumU1024[d] += u1024;
             }
             gX1EPrevCpuBusy[c] = b;
             gX1EPrevCpuIdle[c] = idl;
@@ -2118,35 +2130,50 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
 
             uint32_t nextL[3] = { gX1EClusterHwLvl[0], gX1EClusterHwLvl[1], gX1EClusterHwLvl[2] };
             bool anyChange = false;
-            for (uint32_t d = 0; d < 3u; ++d) {
-                uint32_t curL = gX1EClusterHwLvl[d];
-                uint32_t wantL = x1eClusterTargetLvl(d, maxU, sumU, totalBusyPct, busiestCluster, uiActive,
-                                                     inputBoost, animBoost, top1Cluster, top2Cluster);
-                if (wantL > thermalMaxLvl)
-                    wantL = thermalMaxLvl;
-
-                if (wantL > curL) {
-                    nextL[d] = wantL;
-                    gX1EClusterHoldTicks[d] = (inputBoost || animBoost) ? 16u : 6u; // hold ~200-300 ms before down-stepping
-                    gX1EClusterDownDiv[d] = 0u;
-                } else if (curL > thermalMaxLvl) {
-                    nextL[d] = thermalMaxLvl;
-                    gX1EClusterHoldTicks[d] = 0u;
-                    gX1EClusterDownDiv[d] = 0u;
-                } else if (wantL < curL) {
-                    if (gX1EClusterHoldTicks[d] > 0u) {
-                        gX1EClusterHoldTicks[d]--;
-                        nextL[d] = curL;
-                    } else if ((++gX1EClusterDownDiv[d] & 1u) != 0u) {
-                        nextL[d] = curL; // step every 2 ticks
-                    } else {
-                        nextL[d] = (curL >= wantL + 2u) ? (curL - 2u) : wantL;
-                    }
-                } else {
-                    gX1EClusterDownDiv[d] = 0u;
+            if (gov == 4) {
+                // Linux schedutil-style frequency-invariant DVFS (1.25x headroom, PELT-like EWMA,
+                // instant saturation burst jump, 48 ms down-rate limit, mild single-cluster HID assist).
+                const auto suParams = x1e_cpufreq_policy::defaultSchedutilParams();
+                for (uint32_t d = 0; d < 3u; ++d) {
+                    const uint32_t curL = gX1EClusterHwLvl[d];
+                    const bool clusterBoost = inputBoost && (d == busiestCluster);
+                    nextL[d] = x1e_cpufreq_policy::schedutilStepCluster(
+                        kX1EOppKhz, 13u, suParams, gX1ESchedutilState.cluster[d],
+                        curL, thermalMaxLvl, maxU1024[d], sumU1024[d], clusterBoost);
+                    if (nextL[d] != curL)
+                        anyChange = true;
                 }
-                if (nextL[d] != curL)
-                    anyChange = true;
+            } else {
+                for (uint32_t d = 0; d < 3u; ++d) {
+                    uint32_t curL = gX1EClusterHwLvl[d];
+                    uint32_t wantL = x1eClusterTargetLvl(d, maxU, sumU, totalBusyPct, busiestCluster, uiActive,
+                                                         inputBoost, animBoost, top1Cluster, top2Cluster);
+                    if (wantL > thermalMaxLvl)
+                        wantL = thermalMaxLvl;
+
+                    if (wantL > curL) {
+                        nextL[d] = wantL;
+                        gX1EClusterHoldTicks[d] = (inputBoost || animBoost) ? 16u : 6u; // hold ~200-300 ms before down-stepping
+                        gX1EClusterDownDiv[d] = 0u;
+                    } else if (curL > thermalMaxLvl) {
+                        nextL[d] = thermalMaxLvl;
+                        gX1EClusterHoldTicks[d] = 0u;
+                        gX1EClusterDownDiv[d] = 0u;
+                    } else if (wantL < curL) {
+                        if (gX1EClusterHoldTicks[d] > 0u) {
+                            gX1EClusterHoldTicks[d]--;
+                            nextL[d] = curL;
+                        } else if ((++gX1EClusterDownDiv[d] & 1u) != 0u) {
+                            nextL[d] = curL; // step every 2 ticks
+                        } else {
+                            nextL[d] = (curL >= wantL + 2u) ? (curL - 2u) : wantL;
+                        }
+                    } else {
+                        gX1EClusterDownDiv[d] = 0u;
+                    }
+                    if (nextL[d] != curL)
+                        anyChange = true;
+                }
             }
             if (anyChange && gX1ECpuFreqReady) {
                 (void)x1eCpuFreqSetClusterLevels(nextL, false);
@@ -2179,7 +2206,9 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
 
     if (gX1ECpuGovCall && __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE) != 0) {
         uint64_t dl = 0;
-        uint32_t ms = (gov == 3) ? ((inputBoost || animBoost) ? 8u : 16u) : ((gov == 2) ? 500u : 100u);
+        uint32_t ms = (gov == 3) ? ((inputBoost || animBoost) ? 8u : 16u)
+                    : (gov == 4) ? (inputBoost ? 10u : 16u)
+                    : ((gov == 2) ? 500u : 100u);
         clock_interval_to_deadline(ms, kMillisecondScale, &dl);
         thread_call_enter_delayed(gX1ECpuGovCall, dl);
     }
@@ -2191,7 +2220,7 @@ static int x1eCpuFreqGovSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
     int val = __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE);
     int err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr) return err;
-    if (val < 0 || val > 3) return EINVAL;
+    if (val < 0 || val > 4) return EINVAL;
     __atomic_store_n(&gX1ECpuFreqGov, val, __ATOMIC_RELEASE);
     if (val == 2) {
         (void)x1eCpuFreqSetAllClustersKhz(gX1ECpuMaxKhz);
@@ -2204,16 +2233,17 @@ static int x1eCpuFreqGovSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
             (void)x1eCpuFreqProbeLocked(tmp, sizeof(tmp));
             if (gX1ECpuFreqLock) IOLockUnlock(gX1ECpuFreqLock);
         }
-        if (val == 3) {
+        if (val == 3 || val == 4) {
             gX1EPerCpuInit = false;
             gX1EUtilRingIdx = 0u;
             gX1EUtilRingCount = 0u;
+            x1e_cpufreq_policy::resetSchedutilState(gX1ESchedutilState);
         }
         if (!gX1ECpuGovCall)
             gX1ECpuGovCall = thread_call_allocate(x1eCpuGovTick, nullptr);
         if (gX1ECpuGovCall) {
             uint64_t dl = 0;
-            clock_interval_to_deadline((val == 3) ? 50u : 200u, kMillisecondScale, &dl);
+            clock_interval_to_deadline((val == 3 || val == 4) ? 50u : 200u, kMillisecondScale, &dl);
             thread_call_enter_delayed(gX1ECpuGovCall, dl);
         }
     }
@@ -2221,7 +2251,7 @@ static int x1eCpuFreqGovSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_cpufreq_gov, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
             nullptr, 0, x1eCpuFreqGovSysctl, "I",
-            "X1E SCMI CPU governor (0=manual, 1=legacy UI/idle, 2=max, 3=cluster DVFS+TSENS)");
+            "X1E SCMI CPU governor (0=manual, 1=legacy UI/idle, 2=max, 3=cluster DVFS+TSENS, 4=schedutil+TSENS)");
 
 static int x1eCpuFreqClustersSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -4543,6 +4573,7 @@ static IOReturn x1eSystemSleepWakeHandler(void *, void *, UInt32 messageType, IO
         __atomic_store_n(&gX1EBattWakeReapply, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&gX1ECpuGovSleeping, 0, __ATOMIC_RELEASE);
         const int gov = __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE);
+        x1e_cpufreq_policy::resetSchedutilState(gX1ESchedutilState);
         if (gX1ECpuFreqReady && gov >= 1)
             (void)x1eCpuFreqSetAllClustersKhz(gov == 2 ? gX1ECpuMaxKhz : 2515200u);
         if (shared) {
@@ -4732,15 +4763,16 @@ static void x1eRegisterCursorSysctls(thread_call_param_t, thread_call_param_t)
             if (gX1ECpuFreqLock) IOLockUnlock(gX1ECpuFreqLock);
             if (gX1EDisplay) gX1EDisplay->setProperty("X1ECpuFreqProbe", cfBuf);
             IOLog("X1ECpuFreq: boot-init rc=%d %s\n", cfrc, cfBuf);
-            if (cfrc == 0 && (cfMode == 1u || cfMode == 2u || cfMode == 3u)) {
+            if (cfrc == 0 && (cfMode >= 1u && cfMode <= 4u)) {
                 if (cfMode == 2u || cfMode == 1u)
                     (void)x1eCpuFreqSetAllClustersKhz(gX1ECpuMaxKhz);
+                x1e_cpufreq_policy::resetSchedutilState(gX1ESchedutilState);
                 __atomic_store_n(&gX1ECpuFreqGov, static_cast<int>(cfMode), __ATOMIC_RELEASE);
                 if (!gX1ECpuGovCall)
                     gX1ECpuGovCall = thread_call_allocate(x1eCpuGovTick, nullptr);
                 if (gX1ECpuGovCall) {
                     uint64_t dl = 0;
-                    clock_interval_to_deadline((cfMode == 3u) ? 50u : 500u, kMillisecondScale, &dl);
+                    clock_interval_to_deadline((cfMode == 3u || cfMode == 4u) ? 50u : 500u, kMillisecondScale, &dl);
                     thread_call_enter_delayed(gX1ECpuGovCall, dl);
                 }
             }
@@ -6057,23 +6089,34 @@ IOReturn XnuDisplay::set_parameter(IOMFBParameterName name, const unsigned long 
         return kIOReturnBadArgument;
     if (!fGpu.ready() && fScanoutLock) {
         IOLockLock(fScanoutLock);
-        fCursorX = static_cast<int16_t>(values[1]);
-        fCursorY = static_cast<int16_t>(values[2]);
-        fCursorVisible = !!values[3];
+        const int16_t newX = static_cast<int16_t>(values[1]);
+        const int16_t newY = static_cast<int16_t>(values[2]);
+        const bool newVis = !!values[3];
+        const bool moved = (newX != fCursorX) || (newY != fCursorY) || (newVis != fCursorVisible);
+        fCursorX = newX;
+        fCursorY = newY;
+        fCursorVisible = newVis;
         fCursorMoves++;
         fCursorParamCount++;
         fCursorLastSrc = 1;
         blitSwCursorLocked();
         IOLockUnlock(fScanoutLock);
-        x1eNoteUserInteraction();
+        // Ignore stationary cursor refreshes so idle screens do not keep inputBoost pinned.
+        if (moved)
+            x1eNoteUserInteraction();
         return kIOReturnSuccess;
     }
-    fCursorX = static_cast<int16_t>(values[1]);
-    fCursorY = static_cast<int16_t>(values[2]);
-    bool changed = fCursorVisible != !!values[3];
-    fCursorVisible = !!values[3];
+    const int16_t newX = static_cast<int16_t>(values[1]);
+    const int16_t newY = static_cast<int16_t>(values[2]);
+    const bool newVis = !!values[3];
+    const bool changed = (fCursorVisible != newVis);
+    const bool moved = changed || (newX != fCursorX) || (newY != fCursorY);
+    fCursorX = newX;
+    fCursorY = newY;
+    fCursorVisible = newVis;
     fCursorMoves++;
-    x1eNoteUserInteraction();
+    if (moved)
+        x1eNoteUserInteraction();
     return moveCursor(changed);
 }
 
@@ -6589,20 +6632,24 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
     if (surface == fCursorSurface && seed == fCursorSeed) {
         if (!fGpu.ready() && fScanoutLock) {
             IOLockLock(fScanoutLock);
+            const bool moved = (!fCursorVisible) || (x != fCursorOffsetX) || (y != fCursorOffsetY);
             noteCursorSwapPosLocked(x, y);
             fCursorVisible = true;
             fCursorMoves++;
             blitSwCursorLocked();
             IOLockUnlock(fScanoutLock);
-            x1eNoteUserInteraction();
+            if (moved)
+                x1eNoteUserInteraction();
             return;
         }
+        const bool hidden = !fCursorVisible;
+        const bool moved = hidden || (x != fCursorOffsetX) || (y != fCursorOffsetY);
         fCursorOffsetX = x;
         fCursorOffsetY = y;
-        bool hidden = !fCursorVisible;
         fCursorVisible = true;
         fCursorMoves++;
-        x1eNoteUserInteraction();
+        if (moved)
+            x1eNoteUserInteraction();
         moveCursor(hidden);
         return;
     }
