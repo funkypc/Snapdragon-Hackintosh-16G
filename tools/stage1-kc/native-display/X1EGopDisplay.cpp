@@ -2036,9 +2036,9 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
         if (lastIn != 0ULL && nowAbs >= lastIn) {
             uint64_t dtNs = 0ULL;
             absolutetime_to_nanoseconds(nowAbs - lastIn, &dtNs);
-            // gov=4 (schedutil) uses a short 120 ms HID assist window on the busiest cluster only;
+            // gov=4 (schedutil) uses a 180 ms HID assist window on active clusters;
             // gov=3 preserves the original 550 ms boost window unchanged.
-            const uint64_t boostWindowNs = (gov == 4) ? 120000000ULL : 550000000ULL;
+            const uint64_t boostWindowNs = (gov == 4) ? 180000000ULL : 550000000ULL;
             if (dtNs <= boostWindowNs)
                 inputBoost = true;
         }
@@ -2131,12 +2131,14 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
             uint32_t nextL[3] = { gX1EClusterHwLvl[0], gX1EClusterHwLvl[1], gX1EClusterHwLvl[2] };
             bool anyChange = false;
             if (gov == 4) {
-                // Linux schedutil-style frequency-invariant DVFS (1.25x headroom, PELT-like EWMA,
-                // instant saturation burst jump, 48 ms down-rate limit, mild single-cluster HID assist).
+                // Fast-ramp Linux schedutil-style frequency-invariant DVFS:
+                // - 710 MHz low-freq pit escape (>=45% rising burst -> 2.52 GHz, >=70% -> 3.42 GHz)
+                // - Multi-cluster HID assist (2.19 GHz on busiest + any active cluster with >=15% max / >=25% sum)
                 const auto suParams = x1e_cpufreq_policy::defaultSchedutilParams();
                 for (uint32_t d = 0; d < 3u; ++d) {
                     const uint32_t curL = gX1EClusterHwLvl[d];
-                    const bool clusterBoost = inputBoost && (d == busiestCluster);
+                    const bool clusterBoost = inputBoost &&
+                                              (d == busiestCluster || maxU[d] >= 15u || sumU[d] >= 25u);
                     nextL[d] = x1e_cpufreq_policy::schedutilStepCluster(
                         kX1EOppKhz, 13u, suParams, gX1ESchedutilState.cluster[d],
                         curL, thermalMaxLvl, maxU1024[d], sumU1024[d], clusterBoost);
@@ -2206,8 +2208,11 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
 
     if (gX1ECpuGovCall && __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE) != 0) {
         uint64_t dl = 0;
+        const bool anyAboveMin = (gX1EClusterHwLvl[0] > 0u || gX1EClusterHwLvl[1] > 0u || gX1EClusterHwLvl[2] > 0u);
+        const bool cpuBurstActive = (shared && __atomic_load_n(&shared->cpuMaxClusterUtil, __ATOMIC_RELAXED) >= 25u);
+        const bool gov4Fast = inputBoost || anyAboveMin || cpuBurstActive;
         uint32_t ms = (gov == 3) ? ((inputBoost || animBoost) ? 8u : 16u)
-                    : (gov == 4) ? (inputBoost ? 10u : 16u)
+                    : (gov == 4) ? (gov4Fast ? 6u : 16u)
                     : ((gov == 2) ? 500u : 100u);
         clock_interval_to_deadline(ms, kMillisecondScale, &dl);
         thread_call_enter_delayed(gX1ECpuGovCall, dl);
@@ -4456,9 +4461,13 @@ static thread_call_t gX1ECursorSysctlCall = nullptr;
 // CTLFLAG_PERMANENT, __security_const_late oid with a startup entry, and sysctl_register_oid() panics on it
 // ("Use sysctl_register_oid_early to register permanent nodes", 4.23 R1 boots 1 and 2, 2026-12-03). Registered from a
 // thread call some seconds after start() so that a failure here cannot keep the framebuffer from coming up.
-static constexpr uint64_t kX1ELidGpioPhys = 0x0F15C000ULL; // TLMM GPIO 92 (active-low: 1=open, 0=closed)
+static constexpr uint64_t kX1ELidPullGpioPhys = 0x0F147000ULL; // TLMM GPIO 71 (physically shorted to GPIO 92; must be input + pull-up)
+static constexpr uint64_t kX1ELidGpioPhys     = 0x0F15C000ULL; // TLMM GPIO 92 (active-low: 1=open, 0=closed)
+static IOMemoryMap *gX1ELidPullMap = nullptr;
+static volatile uint32_t *gX1ELidPullReg = nullptr;
 static IOMemoryMap *gX1ELidMap = nullptr;
 static volatile uint32_t *gX1ELidReg = nullptr;
+static bool gX1ELidGpioInited = false;
 static thread_call_t gX1ELidPollCall = nullptr;
 static IONotifier *gX1ESleepNotifier = nullptr;
 static volatile int32_t gX1ELidOpenCached = 1;
@@ -4470,6 +4479,14 @@ static bool gX1ELidSysctlRegistered = false;
 
 static int x1eReadLidOpenRaw()
 {
+    if (!gX1ELidPullReg) {
+        if (IODeviceMemory *m = IODeviceMemory::withRange(kX1ELidPullGpioPhys, 0x1000ULL)) {
+            gX1ELidPullMap = m->map(kIOMapAnywhere | kIOMapInhibitCache);
+            m->release();
+            if (gX1ELidPullMap)
+                gX1ELidPullReg = reinterpret_cast<volatile uint32_t *>(gX1ELidPullMap->getVirtualAddress());
+        }
+    }
     if (!gX1ELidReg) {
         if (IODeviceMemory *m = IODeviceMemory::withRange(kX1ELidGpioPhys, 0x1000ULL)) {
             gX1ELidMap = m->map(kIOMapAnywhere | kIOMapInhibitCache);
@@ -4480,6 +4497,29 @@ static int x1eReadLidOpenRaw()
     }
     if (!gX1ELidReg)
         return 1; // fail-open if mapping unavailable
+    if (!gX1ELidGpioInited) {
+        gX1ELidGpioInited = true;
+        // Yoga Slim 7x hall_int_n_default (x1e80100-lenovo-yoga-slim7x.dts):
+        // GPIO 71 is wired in parallel with GPIO 92 and UEFI leaves GPIO 71 driving output-high,
+        // masking the open-drain Hall sensor. Switch GPIO 71 to func=0, pull-up (3), output-disable (OE=0),
+        // and GPIO 92 to func=0, bias-disable (0), output-disable (OE=0).
+        constexpr uint32_t kTlmmMask = (3u << 0) | (0xFu << 2) | (1u << 9); // pull[1:0], func[5:2], oe[9]
+        uint32_t orig71 = 0u, cfg71 = 0u, in71 = 0u;
+        if (gX1ELidPullReg) {
+            orig71 = gX1ELidPullReg[0];
+            cfg71 = (orig71 & ~kTlmmMask) | 3u;
+            gX1ELidPullReg[0] = cfg71;
+        }
+        const uint32_t orig92 = gX1ELidReg[0];
+        const uint32_t cfg92 = orig92 & ~kTlmmMask;
+        gX1ELidReg[0] = cfg92;
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (gX1ELidPullReg)
+            in71 = gX1ELidPullReg[1] & 1u;
+        const uint32_t in92 = gX1ELidReg[1] & 1u;
+        IOLog("[x1e-clamshell] Hall GPIO init: gpio71 cfg %#x->%#x in=%u, gpio92 cfg %#x->%#x in=%u\n",
+              orig71, cfg71, in71, orig92, cfg92, in92);
+    }
     return (gX1ELidReg[1] & 1u) != 0u ? 1 : 0;
 }
 

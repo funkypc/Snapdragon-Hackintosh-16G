@@ -1237,7 +1237,7 @@ static void gpuDcvsThread(void *, wait_result_t)
     uint32_t maxOpp = initAllowedMax;
     uint32_t wakeOpp = 6u; // 800 MHz wake boost target
     uint32_t targetPct = 50u; // Balanced target: ramp quickly under load, let idle/light desktop downclock
-    uint32_t swapFloorOpp = 6u; // 800 MHz floor during passive desktop swaps; HID input boosts to maxOpp
+    uint32_t swapFloorOpp = 3u; // 550 MHz floor during passive desktop swaps (verified steady-state default)
     PE_parse_boot_argn("x1e-gpu-dcvs-min", &minOpp, sizeof(minOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-max", &maxOpp, sizeof(maxOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-target", &targetPct, sizeof(targetPct));
@@ -1388,18 +1388,23 @@ static void gpuDcvsThread(void *, wait_result_t)
         }
         const bool animActive = (rtAnimOpp > 0 && swapAnimStreak >= 3u &&
                                  (!shared || __atomic_load_n(&shared->inputBoostDisabled, __ATOMIC_RELAXED) == 0u));
-        if ((inputActive || animActive) && ddrFloor != 0)
-            minBwIdx = 8u;
-        if (ddrFloor != 0 &&
-            ((shared && (__atomic_load_n(&shared->cpuMaxClusterUtil, __ATOMIC_RELAXED) >= 45u ||
-                         __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u ||
-                         __atomic_load_n(&shared->cdspActiveCount, __ATOMIC_RELAXED) > 0u)) ||
-             cur >= 9u)) {
-            if (minBwIdx < 8u)
-                minBwIdx = 8u;
+        const bool dispOff = (shared && __atomic_load_n(&shared->displayOff, __ATOMIC_ACQUIRE) != 0u);
+        const bool ringBusy = x1eGpuRingBusy();
+        // Split DDR bandwidth floor: keep high DDR bandwidth during active bursts/interaction/CPU load
+        // so short sync submits stay fast (5-7 ms), but release minBwIdx=0 when display is off or GPU+CPU
+        // are genuinely idle so GMU Slumber is never blocked.
+        if (!dispOff && ddrFloor != 0) {
+            const bool cpuOrMediaBusy = shared && (
+                __atomic_load_n(&shared->cpuMaxClusterUtil, __ATOMIC_RELAXED) >= 45u ||
+                __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u ||
+                __atomic_load_n(&shared->cdspActiveCount, __ATOMIC_RELAXED) > 0u);
+            const bool gpuWorkActive = ringBusy || actDelta > 0ULL || swapDelta > 0ULL;
+            if (inputActive || animActive || cpuOrMediaBusy || (gpuWorkActive && cur >= 7u)) {
+                if (minBwIdx < 8u)
+                    minBwIdx = 8u;
+            }
         }
 
-        const bool ringBusy = x1eGpuRingBusy();
         const uint64_t lastIdleBaseNs = (lastSubmitNs > dcvsState.idleSinceNs) ? lastSubmitNs : dcvsState.idleSinceNs;
         const uint64_t idleDurationMs = (nowNs >= lastIdleBaseNs) ? ((nowNs - lastIdleBaseNs) / 1000000ULL) : 0ULL;
         const int32_t slumberMode = __atomic_load_n(&gX1EGpuSlumberMode, __ATOMIC_ACQUIRE);
@@ -1413,7 +1418,7 @@ static void gpuDcvsThread(void *, wait_result_t)
             slumberMode > 0,
             isSlumbering,
             false,
-            (shared && __atomic_load_n(&shared->displayOff, __ATOMIC_ACQUIRE) != 0u),
+            dispOff,
             ringBusy,
             actDelta > 0ULL,
             inputActive,
@@ -1582,11 +1587,11 @@ static void gpuDcvsThread(void *, wait_result_t)
 
 volatile int32_t gX1EGpuOppLock = 0;
 volatile int32_t gX1EGpuDcvsTarget = 20;
-volatile int32_t gX1EGpuDcvsSwapOpp = 9;
-volatile int32_t gX1EGpuAnimOpp = 10;
+volatile int32_t gX1EGpuDcvsSwapOpp = 3;
+volatile int32_t gX1EGpuAnimOpp = 4;
 volatile int32_t gX1EGpuComputeBoost = 0;
 volatile int32_t gX1EDdrBwFloor = 1;
-volatile int32_t gX1EGpuSlumberMode = 0;
+volatile int32_t gX1EGpuSlumberMode = 1;
 volatile int32_t gX1EGpuSlumberMs = 500;
 volatile int32_t gX1EGpuOcMaxOpp = 0;
 
@@ -1748,7 +1753,7 @@ void x1eGmuStartDcvs()
 {
     uint32_t wantDcvs = 0u;
     PE_parse_boot_argn("x1e-gpu-dcvs", &wantDcvs, sizeof(wantDcvs));
-    uint32_t slumberArg = 0u;
+    uint32_t slumberArg = 1u;
     PE_parse_boot_argn("x1e-gpu-slumber", &slumberArg, sizeof(slumberArg));
     __atomic_store_n(&gX1EGpuSlumberMode, slumberArg ? 1 : 0, __ATOMIC_RELEASE);
     uint32_t slumberMsArg = x1e_slumber::kDefaultIdleThresholdMs;
@@ -1766,11 +1771,10 @@ void x1eGmuStartDcvs()
     uint32_t ddrFloorArg = 1u;
     PE_parse_boot_argn("x1e-ddr-bw-floor", &ddrFloorArg, sizeof(ddrFloorArg));
     __atomic_store_n(&gX1EDdrBwFloor, ddrFloorArg ? 1 : 0, __ATOMIC_RELEASE);
-    uint32_t animOppArg = 10u;
-    if (PE_parse_boot_argn("x1e-gpu-anim-opp", &animOppArg, sizeof(animOppArg))) {
-        if (animOppArg > maxAllowed) animOppArg = maxAllowed;
-        __atomic_store_n(&gX1EGpuAnimOpp, static_cast<int32_t>(animOppArg), __ATOMIC_RELEASE);
-    }
+    uint32_t animOppArg = 4u;
+    PE_parse_boot_argn("x1e-gpu-anim-opp", &animOppArg, sizeof(animOppArg));
+    if (animOppArg > maxAllowed) animOppArg = maxAllowed;
+    __atomic_store_n(&gX1EGpuAnimOpp, static_cast<int32_t>(animOppArg), __ATOMIC_RELEASE);
     if (!wantDcvs) {
         IOLog("[x1e-gpu] GPU DCVS disabled (x1e-gpu-dcvs=0, fixed OPP=%u %u MHz)\n",
               gGmu.curOpp, kGpuOpps[gGmu.curOpp].khz / 1000u);
