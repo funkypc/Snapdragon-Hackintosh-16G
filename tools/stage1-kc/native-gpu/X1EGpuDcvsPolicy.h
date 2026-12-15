@@ -186,6 +186,44 @@ static inline X1EDcvsDecision x1eDcvsStep(const uint32_t *mhzTable, uint32_t opp
     return out;
 }
 
+// Smooth 4-tier UI/animation frequency ladder replacing the old binary 687 -> 1250 MHz cliff:
+// keeps 90 Hz desktop animations responsive in the 744-1000 MHz efficiency band (ACV=0) and
+// reserves peak 1250 MHz (lvl=448, ACV=1<<3) for genuinely heavy compositing/3D (>= 60% busy).
+static inline uint32_t x1eDcvsUiFloorOpp(uint32_t sampleBusyPct, uint32_t animOpp,
+                                         uint32_t minOpp, uint32_t maxOpp)
+{
+    if (animOpp == 0u)
+        return minOpp;
+    uint32_t target = animOpp;
+    if (sampleBusyPct >= 60u) {
+        target = maxOpp;
+    } else if (sampleBusyPct >= 40u) {
+        target = (animOpp > 8u) ? animOpp : 8u; // 1000 MHz (lvl=384, bw=7, ACV=0)
+    } else if (sampleBusyPct >= 20u) {
+        target = (animOpp > 6u) ? animOpp : 6u; // 800 MHz (lvl=256, bw=6, ACV=0)
+    }
+    return clampOpp(target, minOpp, maxOpp);
+}
+
+// Decoupled DDR bandwidth floor: avoids pinning bwIdx=8 (ACV=1<<3, which inhibits LPDDR5X/LLCC
+// low-power states) during light UI interaction, while preserving 10.7-14.4 GB/s (ACV=0) for
+// smooth 90 Hz animation/media and reserving bwIdx=8 for real peak GPU demand (>= 60% busy or OPP >= 11).
+static inline uint32_t x1eDcvsMinBwIdx(bool dispOff, bool ddrFloorEnabled,
+                                       bool inputActive, bool animActive,
+                                       bool mediaBusy, bool gpuWorkActive,
+                                       uint32_t wantOpp, uint32_t sampleBusyPct)
+{
+    if (dispOff || !ddrFloorEnabled)
+        return 0u;
+    if (sampleBusyPct >= 60u || wantOpp >= 11u)
+        return 8u; // 16.5 GB/s + ACV=1<<3 for peak GPU load only
+    if (mediaBusy || (gpuWorkActive && wantOpp >= 7u))
+        return 7u; // 14.4 GB/s, ACV=0
+    if (inputActive || animActive)
+        return 5u; // 10.7 GB/s, ACV=0 (matches Adreno 90/120 Hz display floor without pinning ACV)
+    return 0u;
+}
+
 } // namespace x1e_dcvs
 
 #endif // X1E_GPU_DCVS_POLICY_H

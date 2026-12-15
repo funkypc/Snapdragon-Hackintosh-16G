@@ -1386,24 +1386,18 @@ static void gpuDcvsThread(void *, wait_result_t)
         } else if (nowNs >= lastSwapNs && (nowNs - lastSwapNs) > 80000000ULL) {
             swapAnimStreak = 0u;
         }
-        const bool animActive = (rtAnimOpp > 0 && swapAnimStreak >= 3u &&
+        const bool animActive = (rtAnimOpp > 0 && swapAnimStreak >= 2u &&
                                  (!shared || __atomic_load_n(&shared->inputBoostDisabled, __ATOMIC_RELAXED) == 0u));
         const bool dispOff = (shared && __atomic_load_n(&shared->displayOff, __ATOMIC_ACQUIRE) != 0u);
         const bool ringBusy = x1eGpuRingBusy();
-        // Split DDR bandwidth floor: keep high DDR bandwidth during active bursts/interaction/CPU load
-        // so short sync submits stay fast (5-7 ms), but release minBwIdx=0 when display is off or GPU+CPU
-        // are genuinely idle so GMU Slumber is never blocked.
-        if (!dispOff && ddrFloor != 0) {
-            const bool cpuOrMediaBusy = shared && (
-                __atomic_load_n(&shared->cpuMaxClusterUtil, __ATOMIC_RELAXED) >= 45u ||
-                __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u ||
-                __atomic_load_n(&shared->cdspActiveCount, __ATOMIC_RELAXED) > 0u);
-            const bool gpuWorkActive = ringBusy || actDelta > 0ULL || swapDelta > 0ULL;
-            if (inputActive || animActive || cpuOrMediaBusy || (gpuWorkActive && cur >= 7u)) {
-                if (minBwIdx < 8u)
-                    minBwIdx = 8u;
-            }
-        }
+        const bool mediaBusy = shared && (
+            __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u ||
+            __atomic_load_n(&shared->cdspActiveCount, __ATOMIC_RELAXED) > 0u);
+        const bool gpuWorkActive = ringBusy || actDelta > 0ULL || swapDelta > 0ULL;
+        // Decoupled DDR bandwidth floor (pre-slumber gate): light UI keeps 10.7 GB/s (bwIdx=5, ACV=0)
+        // and never blocks Slumber once idle; CPU DDR scaling is already handled by x1e-memlat.
+        minBwIdx = x1e_dcvs::x1eDcvsMinBwIdx(dispOff, ddrFloor != 0, inputActive, animActive,
+                                              mediaBusy, gpuWorkActive, cur, 0u);
 
         const uint64_t lastIdleBaseNs = (lastSubmitNs > dcvsState.idleSinceNs) ? lastSubmitNs : dcvsState.idleSinceNs;
         const uint64_t idleDurationMs = (nowNs >= lastIdleBaseNs) ? ((nowNs - lastIdleBaseNs) / 1000000ULL) : 0ULL;
@@ -1487,8 +1481,8 @@ static void gpuDcvsThread(void *, wait_result_t)
             static_cast<uint32_t>(rtTarget),
             static_cast<uint32_t>(rtSwapOpp),
             static_cast<uint32_t>(rtLock),
-            120000000ULL, // 120 ms swap hold
-            80000000ULL,  // 80 ms idle floor
+            80000000ULL,  // 80 ms swap hold (fast drop to 300 MHz after animation ends)
+            60000000ULL,  // 60 ms idle floor
             50000000ULL   // 50 ms wake boost
         };
         x1e_dcvs::X1EDcvsSample sample = {
@@ -1523,21 +1517,18 @@ static void gpuDcvsThread(void *, wait_result_t)
             dcvsState.downCount = 0u;
         }
         if ((inputActive || animActive) && rtLock == 0 && rtAnimOpp > 0) {
-            // Active HID input (250ms) or sustained UI animation (>=25fps for >=30ms):
-            // hold responsive floor (rtAnimOpp, e.g. 687 MHz) and lift to effMaxOpp (1250 MHz)
-            // when GPU load reaches >= 30% (heavy blur/compositing/Mission Control).
-            const uint32_t uiFloor = (sampleBusyPct >= 30u)
-                ? effMaxOpp
-                : x1e_dcvs::clampOpp(static_cast<uint32_t>(rtAnimOpp), minOpp, effMaxOpp);
+            // Smooth 4-tier UI ladder: 744 -> 800 -> 1000 -> 1250 MHz with ACV=0 until >= 60% busy.
+            const uint32_t uiFloor = x1e_dcvs::x1eDcvsUiFloorOpp(
+                sampleBusyPct, static_cast<uint32_t>(rtAnimOpp), minOpp, effMaxOpp);
             if (want < uiFloor) {
                 want = uiFloor;
                 dcvsState.downCount = 0u;
             }
         }
-        if (ddrFloor != 0 && sampleBusyPct >= 55u && minBwIdx < 8u)
-            minBwIdx = 8u;
 
         want = x1e_dcvs::clampOpp(want, minOpp, effMaxOpp);
+        minBwIdx = x1e_dcvs::x1eDcvsMinBwIdx(dispOff, ddrFloor != 0, inputActive, animActive,
+                                              mediaBusy, gpuWorkActive, want, sampleBusyPct);
         uint32_t wantBw = bwIndexForOpp(want);
         if (wantBw < minBwIdx)
             wantBw = minBwIdx;
@@ -1586,9 +1577,9 @@ static void gpuDcvsThread(void *, wait_result_t)
 } // namespace
 
 volatile int32_t gX1EGpuOppLock = 0;
-volatile int32_t gX1EGpuDcvsTarget = 20;
+volatile int32_t gX1EGpuDcvsTarget = 35;
 volatile int32_t gX1EGpuDcvsSwapOpp = 3;
-volatile int32_t gX1EGpuAnimOpp = 4;
+volatile int32_t gX1EGpuAnimOpp = 5;
 volatile int32_t gX1EGpuComputeBoost = 0;
 volatile int32_t gX1EDdrBwFloor = 1;
 volatile int32_t gX1EGpuSlumberMode = 1;

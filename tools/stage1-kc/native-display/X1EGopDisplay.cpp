@@ -2036,9 +2036,10 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
         if (lastIn != 0ULL && nowAbs >= lastIn) {
             uint64_t dtNs = 0ULL;
             absolutetime_to_nanoseconds(nowAbs - lastIn, &dtNs);
-            // gov=4 (schedutil) uses a 180 ms HID assist window on active clusters;
+            // gov=4 (schedutil) uses a 120 ms HID assist window (2.19 GHz on busiest cluster,
+            // gentler 1.44 GHz on active secondary clusters) to stay snappy without spinning the fan;
             // gov=3 preserves the original 550 ms boost window unchanged.
-            const uint64_t boostWindowNs = (gov == 4) ? 180000000ULL : 550000000ULL;
+            const uint64_t boostWindowNs = (gov == 4) ? 120000000ULL : 550000000ULL;
             if (dtNs <= boostWindowNs)
                 inputBoost = true;
         }
@@ -2133,12 +2134,21 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
             if (gov == 4) {
                 // Fast-ramp Linux schedutil-style frequency-invariant DVFS:
                 // - 710 MHz low-freq pit escape (>=45% rising burst -> 2.52 GHz, >=70% -> 3.42 GHz)
-                // - Multi-cluster HID assist (2.19 GHz on busiest + any active cluster with >=15% max / >=25% sum)
-                const auto suParams = x1e_cpufreq_policy::defaultSchedutilParams();
+                // - Tiered HID assist: 2.19 GHz on busiest cluster; gentler 1.44 GHz on busy secondary clusters
+                //   (>=25% max or >=40% sum) to cut unnecessary heat/fan noise during light cursor/scroll.
+                const auto baseParams = x1e_cpufreq_policy::defaultSchedutilParams();
                 for (uint32_t d = 0; d < 3u; ++d) {
                     const uint32_t curL = gX1EClusterHwLvl[d];
-                    const bool clusterBoost = inputBoost &&
-                                              (d == busiestCluster || maxU[d] >= 15u || sumU[d] >= 25u);
+                    auto suParams = baseParams;
+                    bool clusterBoost = false;
+                    if (inputBoost) {
+                        if (d == busiestCluster) {
+                            clusterBoost = true;
+                        } else if (maxU[d] >= 25u || sumU[d] >= 40u) {
+                            suParams.inputFloorLvl = 4u; // 1440 MHz on secondary busy clusters
+                            clusterBoost = true;
+                        }
+                    }
                     nextL[d] = x1e_cpufreq_policy::schedutilStepCluster(
                         kX1EOppKhz, 13u, suParams, gX1ESchedutilState.cluster[d],
                         curL, thermalMaxLvl, maxU1024[d], sumU1024[d], clusterBoost);
