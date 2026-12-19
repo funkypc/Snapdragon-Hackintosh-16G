@@ -26,21 +26,9 @@ while read -r p; do
   patch -s -p1 -d "$WORK/xnu" < "$ROOT/patches/xnu-x1e/$p"
 done < "$ROOT/patches/xnu-x1e/series"
 
-ARMCPU_REF="$ROOT/refs/UniXNU_ArmCpu"
-if [ -f "$ARMCPU_REF/ArmCpu.cpp" ] && grep -q 'parkCore' "$ARMCPU_REF/ArmCpu.cpp"; then
-  mkdir -p "$WORK/platform/ArmCpu"
-  cp -a "$ARMCPU_REF"/* "$WORK/platform/ArmCpu/"
-  echo "  plat <- UniXNU/ArmCpu from refs (upstream 16-CPU bring-up)"
-else
-  cp -a "$PLAT_SRC/ArmCpu" "$WORK/platform/"
-fi
-cp -a "$PLAT_SRC/ArmDTPlatform" "$WORK/platform/"
+cp -a "$PLAT_SRC/ArmCpu" "$PLAT_SRC/ArmDTPlatform" "$WORK/platform/"
 rm -f "$WORK/platform"/*/*.o "$WORK/platform"/*/*.a
 for p in "$ROOT"/patches/drivers/ArmCpu-*.patch "$ROOT"/patches/drivers/ArmDTPlatform-*.patch; do
-  if [ "$(basename "$p")" = "ArmCpu-x1e-16cpus.patch" ] && grep -q 'parkCore' "$WORK/platform/ArmCpu/ArmCpu.cpp"; then
-    echo "  skip  $(basename "$p") (already in upstream ArmCpu)"
-    continue
-  fi
   echo "  plat <- $(basename "$p")"
   patch -s -p1 -d "$WORK/platform" < "$p"
 done
