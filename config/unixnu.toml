@@ -58,7 +58,7 @@ id = "macos-safe"
 title = "macOS 27 (safe: CPU graphics, 60 Hz)"
 type = "xnu"
 path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=12 smp=1 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-hid-irq=2 x1e-touch-native=2 x1e-batt=1 x1e-backlight=1 x1e-cpufreq=3"
+args = "-v vc-text=1 cpus=12 smp=1 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-hid-irq=2 x1e-touch-native=2 x1e-batt=1 x1e-backlight=1 x1e-cpufreq=3 x1e-fb-bgra=1"
 enabled = true
 
 [[entry]]
