@@ -116,7 +116,7 @@ def check_adt(adt_path: Path):
     chosen = root["children"]["chosen"]["props"]
     assert len(chosen["random-seed"]) == 256
     win = struct.unpack("<Q", chosen["darwinboot-memory-size"])[0]
-    assert 0x10000000 <= win <= 0x200000000 and win % 0x200000 == 0
+    assert 0x10000000 <= win <= 0x780000000 and win % 0x200000 == 0  # 256 MiB..30 GiB (DARWIN_WINDOW_MAX)
     bank_size = struct.unpack("<I", chosen["nvram-bank-size"])[0]
     nvram = chosen["nvram-proxy-data"]
     assert bank_size == 8192 and len(nvram) == 8192
