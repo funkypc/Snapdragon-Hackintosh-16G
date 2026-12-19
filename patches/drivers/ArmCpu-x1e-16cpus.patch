@@ -39,9 +39,9 @@
      __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
      armcpu_smp_seen_mpidr[logicalId] = static_cast<uint32_t> (mpidr);
      // A failure is recorded and the core parked (rather than a panic that hides the other cores' state).
--    if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
-+    if ((mpidr & 0xffffff) != (affinity & 0xffffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
-     if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
+-    if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; for (;;) { __asm__ volatile ("wfe"); } }
++    if ((mpidr & 0xffffff) != (affinity & 0xffffff)) { armcpu_smp_fail[logicalId] = 1; for (;;) { __asm__ volatile ("wfe"); } }
+     if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; for (;;) { __asm__ volatile ("wfe"); } }
      armcpu_smp_step[logicalId] = 6;
      enableGic ();
 @@ -579,7 +580,8 @@
