@@ -24,7 +24,6 @@
 0023-x1e-bt-h4-prestop-pac-guard.patch
 0024-x1e-ui-critical-tg-and-strict-timers.patch
 0025-x1e-arm64-hotpath-cache-idle.patch
-0026-x1e-arm64-user-pac-all-keys-off.patch
 0027-x1e-user-16k-va-alignment.patch
 0028-x1e-reboot-pid1-and-panic-reset.patch
 0029-x1e-boot-hang-watchdog.patch
