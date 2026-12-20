@@ -1,6 +1,12 @@
 name: Native Metal bundle
 
 on:
+  push:
+    branches:
+      - 16gb-ram-support
+    paths:
+      - .github/workflows/native-metal.yml
+      - tools/stage4-native-metal/**
   workflow_dispatch:
 
 jobs:
