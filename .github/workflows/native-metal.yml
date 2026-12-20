@@ -1,0 +1,32 @@
+name: Native Metal bundle
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install meson ninja bison flex pkg-config llvm@22
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain nightly --profile minimal --component rust-src
+
+      - name: Build NativeAdrenoMetalV2.bundle
+        run: |
+          tools/stage4-native-metal/build-bundle-on-ci.sh
+
+      - name: Upload NativeAdrenoMetalV2.bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: NativeAdrenoMetalV2-bundle
+          path: build/stage4-native-metal/NativeAdrenoMetalV2.bundle
+          if-no-files-found: error
