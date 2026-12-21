@@ -3,6 +3,7 @@
 Read in this order: `README.md` (or `README.zh-CN.md` / `README.zh-TW.md`), then `docs/<lang>/architecture.md`, `docs/<lang>/install.md`, `docs/<lang>/benchmarks.md`, and `CONTRIBUTING.md`.
 
 Rules:
+0. Before building or deploying the `16gb-ram-power-integration` branch, read `HANDOFF-16GB-POWER.md`. It contains the Linux build/deploy checklist, 16 GB DRAM settings, and the **preserve existing macOS user data** rules.
 1. Never write firmware partitions; never change BootOrder (use one-shot `BootNext`); keep the Windows and Linux fallback entries. Back up the ESP and GPT before touching them.
 2. Never commit `config/machine.env`, serial numbers, UUIDs, passwords, keys, private IPs or personal paths.
 3. Clean room: Linux / Windows drivers and ACPI tables are specifications only; keep MIT/BSD/APSL headers; GPL stays in separate components; never commit Apple or vendor files.

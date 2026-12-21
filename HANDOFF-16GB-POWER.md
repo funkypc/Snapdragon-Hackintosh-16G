@@ -1,0 +1,145 @@
+# 16 GB Power Integration — Linux Handoff
+
+**Branch:** `16gb-ram-power-integration` (local on the Mac checkout until pushed to `origin`).
+**Target hardware:** Lenovo Yoga Slim 7x 83ED, Snapdragon X1E-78-100, **16 GB RAM**, 12 CPUs.
+**Current macOS on the laptop:** 27.3 (`26C60`), `hw.model=Mac17,11`. The macOS APFS partition already contains the user's account, apps, settings and data.
+
+> **STOP — preserve the existing macOS data.** This branch does **not** require rebuilding the macOS image or touching APFS.
+> Never run `mk-macvm-disk.sh`, `tart`, `sgdisk -n`, `mkfs`, `dd if=mac.img of=/dev/nvme0n1p...`, `losetup` writes, or any restore-from-fresh-image step against this laptop.
+> Do **not** erase, resize, reformat, or recreate the APFS partition, the iSC partition, the GPT, any firmware partition, or any Windows/Linux partition.
+> Do **not** change `BootOrder`; use one-shot `BootNext`.
+
+## 1. What is on this branch
+
+Merged/ported so far:
+
+| Commit | What it does |
+| --- | --- |
+| `1d5e85e` | Baseline power tuning: `x1e-gpu-cboost=0`, `x1e-input-boost=0`, `x1e-ddr-bw-floor=0`, `x1e-gpu-slumber=1`, `x1e-gpu-dcvs-min=1`, `x1e-gpu-dcvs-swap-opp=0`, `x1e-gpu-anim-opp=0`; default TSENS limit lowered **95 → 80 C** in `X1EGopDisplay.cpp` |
+| `662a2f1` | Merge of `origin/16gb-ram-support` (`213e046`): absentd deployment notes and `mac-amfi-launch-permissive=1` boot arg |
+| `45b0a27` | Merge of `upstream/main` (`249e467`): GPU/Metal, FastRPC, USB, NPU, boot-arg length checker and macOS absentd build support |
+| `b3f7c0f` | Cockyleon `e61e2b9`: Yoga EC/GENI I2C5 fan register fix + `I2C_STOP_ON_BUS` bus self-heal |
+| `4bde86c` | Cockyleon `1579127`: Linux schedutil CPU governor (`gov=4`) + stationary-cursor wake filter |
+| `c77e4df` | Cockyleon `c2f02f6`: GPU DCVS light-load downclock / input & animation floor fix (unlocks idle 1250 MHz pin) |
+| `65838f0` | Cockyleon `4653942` **selectively**: schedutil fast-ramp/6 ms tick/multi-cluster HID assist and split DDR bandwidth floor. Battery charge-limit and GPIO71 lid hunks were intentionally dropped because upstream already has newer battery/SMC code |
+| `9be232f` | Cockyleon `f8bad14`: `GpuPtArena` O(1) hash, 4-tier smooth GPU DCVS ladder, light-load ACV unlock, secondary-cluster schedutil tuning |
+| `78f97a6` | Selective port of `6b61047`: GPU slumber timing switched from `CNTVCT_EL0` to `nowUs()`/`mach_absolute_time` to avoid timer overflow. Cross-ring sync hunks were dropped (upstream has its own cross-ring path) |
+| `e35c723` | Final 16 GB boot-entry defaults: schedutil (`x1e-cpufreq=4`), `x1e-gpu-preempt=1`, GPU DCVS target 65 / swap 3 / anim 3 / cboost 0, split DDR floor, input boost off, **GPU runtime slumber held off** |
+
+Current boot-argument intent in `config/unixnu.toml`:
+
+- `x1e-cpufreq=4` — schedutil. Do not pass `x1e-cpufreq=3`.
+- `x1e-input-boost=0`, `x1e-gpu-cboost=0` — no UI boost floors.
+- `x1e-gpu-dcvs-swap-opp=3`, `x1e-gpu-anim-opp=3`, `x1e-ddr-bw-floor=1` — cockyleon balanced DCVS defaults.
+- `x1e-gpu-slumber=0` — **deliberately off for now.** Cockyleon's slumber stability set (`59fb773` + `c8a446a`) depends on newer GMU power-up signatures and swap-latch work not yet ported. Do not enable `x1e-gpu-slumber=1` until that set is ported and smoke-tested.
+- `mac-amfi-launch-permissive=1` — keep the fork's working value; do not revert to `amfi_get_out_of_my_way=1`.
+- `smp=1 sheng-smp=1` and the 16 GB DRAM env below — keep.
+
+Boot args are validated at **1017 / 1023 bytes** on `macos-dp`. Check with:
+
+```bash
+python3 tools/check-bootargs-len.py config/unixnu.toml
+```
+
+### Not yet ported (Phase 2 / later)
+
+- Cockyleon `59fb773` + `c8a446a`: GPU Slumber stability (PREPARE_SLUMBER/OOB/CM3 power order, warm power-up retries, fine-grained failure counters, swap-latch diagnostics). Port only as a dependency-complete set; then retest `x1e-gpu-slumber=1`.
+- Cockyleon deep-sleep set (`c534c38`, `90d8045`, `efed29c`, `b28714a`, `969a42f`, final `f4fb74f`/`dea3681` equivalent) including `x1e-sleep=1`, CPUIdle/OSI, and sub-watt sleep. Do not add `x1e-sleep=1` until the full set is merged and verified on 16 GB.
+- Dynamic-wallpaper VPU33 bypass (`092ef8e`, `7363ba0`, `33db468`), only relevant if `x1e-vt-encoderd`/VPU33 is deployed.
+- Real `dasd` migration (`98999fd`): currently the branch keeps `k27-deny-exec=/usr/libexec/dasd` and the already-installed `/usr/local/libexec/x1e-absentd` stand-in. Do not change this during the kernel update.
+
+`cockyleon/dev` is a useful reference, not a drop-in merge: it is based on old upstream `b7eb8dd`, is 190 commits ahead / 54 behind `upstream/main`, and contains triple-boot, camera, BT, NPU, Wi-Fi and partition-specific work. Cherry-pick or port individual commits; do not merge the whole branch into this one.
+
+## 2. 16 GB DRAM configuration (must be correct before building)
+
+The ADT builder defaults to the **32 GB** memory map. On this laptop, `config/machine.env` (git-ignored, machine-local) must contain:
+
+```bash
+X1E_DRAM_BASE=0x880000000
+X1E_DRAM_SIZE=0x380000000
+```
+
+This is the measured 16 GB 83ED layout: 14 GiB span above `dram-base`, DRAM top `0xC00000000`; `hw.memsize` derives 16 GiB.
+
+Before building, verify without printing the whole machine.env (it contains serials/UUIDs):
+
+```bash
+grep -E '^X1E_DRAM_(BASE|SIZE)=' config/machine.env
+# expect exactly:
+# X1E_DRAM_BASE=0x880000000
+# X1E_DRAM_SIZE=0x380000000
+```
+
+If `machine.env` is absent, copy `config/machine.env.example` and ask the user for the machine-local identity/disk values — **never commit `config/machine.env`**. Never regenerate identity or disk-layout values that are already present; just preserve the file.
+
+## 3. Build on Linux
+
+Run from the Linux checkout of this branch:
+
+```bash
+cd ~/Snapdragon-Hackintosh
+git status --short --branch
+# Expect branch 16gb-ram-power-integration, clean tree.
+grep -E '^X1E_DRAM_(BASE|SIZE)=' config/machine.env
+
+tools/fetch-refs.sh
+tools/build-unixnu-efi.sh
+tools/stage1-kernel/prepare-tree.sh
+tools/stage1-kc/build-kc-x1e.sh
+python3 tools/check-bootargs-len.py config/unixnu.toml
+```
+
+Profile note: build the **same KC profile currently installed on the laptop**. If the image uses the `26C60` profile, follow `docs/en/install.md` §6.1 (`X1E_KC_PROFILE=26C60`, `X1E_MACOS_BUILD=custom`, matching trustcache) and deploy with `--kc-profile 26C60`. If it uses the default `legacy` profile, use the commands above unchanged. Do not mix trust caches from different macOS builds.
+
+`build-kc-x1e.sh` compiles XNU, the native GPU/display/EC kexts and `tools/stage4-absentd` dependencies from the branch; it does not write to APFS.
+
+## 4. Deploy safely to the ESP (Linux)
+
+```bash
+sudo tools/backup-boot.sh
+sudo tools/deploy-esp.sh                 # add --kc-profile 26C60 if that is the installed profile
+# or, if the ESP is not auto-detected:
+# sudo tools/deploy-esp.sh --esp /boot
+```
+
+`deploy-esp.sh` is the only intended disk write on the laptop. It:
+
+- writes only `<ESP>/EFI/UniXNU/` (`UniXNU.efi`, `Drivers/DarwinBoot.efi`, `Payloads/kc-x1e.macho*`, `unixnu.toml`);
+- backs up the previous `EFI/UniXNU/` into `build/esp-backup/UniXNU-<timestamp>/`;
+- verifies SHA-256 after copying;
+- creates/uses the "UniXNU (macOS)" entry with `--create-only` and sets only one-shot `BootNext`, leaving `BootOrder` unchanged.
+
+Keep the `backup-boot.sh` folder and `build/esp-backup/` copy off-machine. Before rebooting, confirm `lsblk` and the boot entry show the same disk; if the ESP mountpoint is ambiguous, pass the correct `--esp` explicitly.
+
+**Do not** run install guide steps 3, 4.2, `mk-macvm-disk.sh`, `tart`, APFS growth, or image-writing steps on this laptop. The existing Data volume already holds user data and the installed `/usr/local/libexec/x1e-absentd`.
+
+## 5. Verify after booting macOS
+
+Boot the one-shot UniXNU entry. Then run on the laptop:
+
+```bash
+sw_vers
+sysctl -n hw.memsize
+sysctl -n debug.x1e_cpufreq_gov debug.x1e_cpufreq_clusters
+sysctl -n debug.x1e_gpu_dcvs_target debug.x1e_gpu_dcvs_swap_opp debug.x1e_gpu_anim_opp \
+  debug.x1e_gpu_compute_boost debug.x1e_ddr_bw_floor debug.x1e_gpu_slumber debug.x1e_gpu_slumber_stats
+sysctl -n debug.x1e_thermal_limit_c debug.x1e_tsens debug.x1e_ec_fan
+```
+
+Expected:
+
+- `hw.memsize` = `17179869184` (16 GiB).
+- `debug.x1e_cpufreq_gov` = `4`; idle clocks should settle near 710 MHz (`debug.x1e_cpufreq_clusters` shows `c0=710400kHz(...)`), not 3.4 GHz.
+- `debug.x1e_gpu_dcvs_target=65`, swap `3`, anim `3`, compute boost `0`, DDR floor `1`, **slumber `0`** on this phase.
+- `debug.x1e_thermal_limit_c=80`; CPU c0 should stay roughly ≤80 C under normal desktop load, with GPU cool/quiet downclocking (a 69–80 C range was measured on this 16 GB laptop with the runtime tuning).
+- `x1e-absentd` still runs as `/usr/libexec/dasd`; do not re-enable `com.apple.talagent`.
+
+## 6. Failure recovery
+
+- If macOS does not boot or hangs: power off, boot Linux (one-shot `BootNext` or normal `BootOrder` returns to Linux/Windows). Restore the previous `EFI/UniXNU/` from `build/esp-backup/UniXNU-<timestamp>/` or the `backup-boot.sh` archive; do not touch APFS. Re-deploy only after fixing the build.
+- If boot hangs before userspace, the previous kernel collection and `unixnu.toml` from `build/esp-backup` are the rollback payload.
+- The macOS partition is user data; never "fix" a boot issue by reinstalling the image over it.
+
+## 7. Handy local checks from the Mac (for reference)
+
+Already measured live on this 16 GB laptop with the earlier runtime tuning: CPU c0 dropped from ~96 C to ~69–80 C after disabling boost floors and setting the TSENS limit to 80 C; GPU frequency can drop to 390 MHz when idle/light. No new kernel has been deployed yet — the Mac currently runs the previous image; the commits above need the Linux build + ESP deployment to take effect.
