@@ -26,6 +26,9 @@
 > [!WARNING]
 > 這是實驗性軟體，依現狀提供。安裝可能導致裝置無法開機或資料遺失，請先備份，只在備用機上嘗試。本專案由社群獨立進行，開源、非營利，與 Apple、高通、聯想皆無隸屬關係。專案**不散布**任何 Apple 系統檔案及高通、聯想韌體。
 
+> [!NOTE]
+> **關於此分支。** 此分支的目標是讓 Snapdragon Hackintosh 支援 **16 GB** 記憶體的 Lenovo Yoga Slim 7x（83ED），並整理一套不需要 Apple Silicon Mac 的安裝流程。實測記憶體映射、設定與驗證步驟見 [16 GB 支援](docs/zh-TW/16gb.md)。
+
 ## 這是什麼
 
 Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**：不用虛擬機，也不借助 Linux 宿主。開機鏈為：
@@ -53,6 +56,7 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 | 功能 | 狀態 | 說明 |
 | --- | :---: | --- |
 | Oryon CPU（3 叢集 12 核） | ✅ | 全核 SMP，依叢集調頻，TSENS 溫控 |
+| 記憶體 | ✅ | 16 GB（ADT 跨度 14 GiB）與 32 GB（30 GiB）83ED 配置已驗證；見 [16 GB 支援](docs/zh-TW/16gb.md) |
 | Adreno X1-85 GPU | ✅ | 原生 Metal 桌面合成，OpenCL 運算，選用 [Photos XR / Color LCD 相容修補](tools/stage4-native-metal/photos/README.zh-TW.md)（`X1E_PHOTOS_XR=1`，預設關閉；已修復「所有照片/月/年」三視圖縮圖） |
 | 內建 OLED 2944×1840 | ✅ | 60 / 90 Hz，9 段 HiDPI，自動亮度，原彩顯示，[靈動島按需顯示](docs/zh-TW/install.md#dynamic-island)（選配），[壓低選單列、保留靈動島](docs/zh-TW/install.md#compact-menubar)（選配） |
 | NVMe SSD / APFS | ✅ | 從內建 SSD 開機，APFS 讀寫，附 LBA 寫入保護白名單 |
@@ -72,7 +76,7 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 | 睡眠與喚醒 | ⏳ | 待驗證 |
 | iPhone 鏡像輸出 / 並行 / 接力 | ⏳ | 待驗證 |
 
-✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。目前只在 Yoga Slim 7x（83ED，32 GB）上驗證過，其他驍龍 X 機型尚未確認相容。
+✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。目前只在 Yoga Slim 7x（83ED，16 GB 與 32 GB）上驗證過，其他驍龍 X 機型尚未確認相容。
 
 ## 快速開始
 
