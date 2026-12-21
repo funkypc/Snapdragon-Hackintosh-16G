@@ -129,6 +129,21 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 
    > 如需[灵动岛按需显示](#dynamic-island)，在复制镜像前完成第 6.2 节的 Mac 操作。
 
+   **写盘前把 `x1e-absentd` 装进 Data 卷。** 所有启动项都带 `k27-deny-exec=...`，把被拒绝的守护进程重定向到 `/usr/local/libexec/x1e-absentd`（补丁 0022）。如果没有这个替身，launchd 仍会接受这些作业声明的 Mach 服务，却永远无法启动守护进程，调用方会在同步 XPC 上一直等下去。在 Mac 上编译，挂接镜像并读写挂载其 **Data** 卷，对该挂载点运行安装脚本，然后卸载并分离镜像：
+
+   ```bash
+   tools/stage4-absentd/build.sh
+   IMAGE=../macvm/mac.img   # 第 2 步生成的 mac.img
+   hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMAGE"
+   diskutil apfs list
+   mkdir -p build/absentd-data
+   sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$PWD/build/absentd-data"   # 换成 Data 卷
+   sudo tools/stage4-absentd/install-absentd.sh "$PWD/build/absentd-data"
+   sudo umount "$PWD/build/absentd-data" && hdiutil detach /dev/diskN
+   ```
+
+   安装脚本会把 `/usr/local/libexec/x1e-absentd` 写成 `root:wheel`、权限 `0755`。在已启动的机器上，不带根目录参数运行同一脚本即可（独立副本可设 `X1E_ABSENTD_BIN=/path/to/x1e-absentd`）；launchd 大约 10 秒内会重试被拒绝的守护进程。macOS 上 `build.sh` 使用本机 clang 并做 ad-hoc 签名；Linux 上仍用 macOS SDK 和 `ld64.lld` 交叉编译。镜像里请保持 `com.apple.talagent` 禁用；启用它会让新开的 AppKit 应用在等待 `com.apple.window_proxies` 时挂起。
+
 3. 把 `mac.img` 拷到 Yoga 的 Linux 上，写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
 
 ```bash
@@ -382,6 +397,10 @@ sudo tools/deploy-esp.sh
 - **16 GiB 内存版 83ED 布局（[社区实测 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。社区实测表明 16 GiB 版 Yoga Slim 7x（83ED）的 `dram-base` 同为 `0x880000000`，仅物理 DRAM 区间为 `0x800000000 .. 0xC00000000`（32 GiB 为 `0x800000000 .. 0x1000000000`）；移植时需按实际容量调整窗口终点并在真机验证。
 - **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 固定为 83ED 的 12 核三簇和 32 GiB DRAM 布局，X1P-42-100 与 16 GiB 机型适配欢迎在 #7 汇总。
 
+- **新开的 AppKit 应用只弹图标或卡住（窗口恢复）**。若应用卡在 `_NSPersistentUIEstablishTalagentCommunication`，保持 `com.apple.talagent` 禁用。启用它会启动 `talagentd`，但它从不回应 `com.apple.window_proxies` 请求，会让每个新启动的 AppKit 应用阻塞。恢复方法：运行 `launchctl disable gui/501/com.apple.talagent`、`launchctl bootout gui/501/com.apple.talagent`，并结束仍在运行的 `talagentd`（从 `launchctl print gui/501/com.apple.talagent` 读取 `pid` 后执行 `kill -9 <pid>`）。`bootout` 之后查询会立刻以 `error = 3: No such process` 失败；这是预期且无害的（窗口恢复被禁用）。
+- **“隐私与安全性”面板卡住，或 `dasd`/`mobileactivationd`/`ospredictiond` 的调用方挂起**。启动参数带 `k27-deny-exec` 时，补丁 0022 会把这些守护进程重定向到 `/usr/local/libexec/x1e-absentd`；如果缺少该文件，launchd 会接受作业声明的 Mach 服务但永远无法启动守护进程，同步 XPC 调用方就会一直等待。按第 4.2 步安装替身后，确认 `sudo launchctl print system/com.apple.dasd` 显示正在运行的进程，而不是 `spawn scheduled`，并且 `posix_spawn(/usr/libexec/dasd), error 0x1 ...` 日志不再出现。可用 `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd` 试运行。安装替身后，如需正常的 Communication Trust 功能，可以让 `com.apple.communicationtrustd` 和 `com.apple.cmfsyncagent` 保持启用；`com.apple.talagent` 仍需保持禁用。
+- **`failed lookup ... error = 3: No such process`**。对可选或被有意禁用的服务来说这是正常日志，不是启用它们的理由。不要仅仅为了消除这条日志而启用 `com.apple.talagent`。
+- **本镜像上的诊断**：`ps`/`pgrep`/`pkill` 可能挂起；优先使用 `launchctl`、`sample <pid>` 和 `/usr/bin/log`。
 - **macOS 卡住或黑屏**：长按电源键关机，再开机就会按原来的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次启动的内核日志**：macOS 的驱动会把日志写到 iSC 分区尾部的 512 KiB 环形缓冲区。回到 Linux 后执行：
 
