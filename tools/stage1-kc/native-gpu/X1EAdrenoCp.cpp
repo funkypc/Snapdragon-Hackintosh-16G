@@ -479,7 +479,7 @@ struct CpState {
     volatile bool     slumbering = false;
     volatile bool     systemSleepBlocked = false;
     uint64_t          savedAlwaysOnTicks = 0ULL;
-    uint64_t          slumberEnterCntvct = 0ULL;
+    uint64_t          slumberEnterUs = 0ULL;
     volatile uint64_t slumberEntries = 0ULL;
     volatile uint64_t slumberWakes = 0ULL;
     volatile uint64_t slumberWarmWakes = 0ULL;
@@ -491,13 +491,6 @@ struct CpState {
     volatile uint64_t slumberMaxWakeUs = 0ULL;
 };
 static CpState gCp;
-
-static inline uint64_t readCntvctEl0()
-{
-    uint64_t v = 0;
-    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
-    return v;
-}
 
 static inline uint64_t readAlwaysOnRawLocked()
 {
@@ -1442,7 +1435,7 @@ static bool wakeFromSlumberLocked()
     if (!gpu || !smmu || !gmuCore)
         return false;
 
-    const uint64_t tWakeStart = readCntvctEl0();
+    const uint64_t tWakeStartUs = nowUs();
     bool coldFallback = false;
     if (!x1eGmuPowerUpFromSlumber(6u, &coldFallback)) {
         __atomic_add_fetch(&gCp.slumberFailures, 1ULL, __ATOMIC_RELAXED);
@@ -1506,12 +1499,12 @@ static bool wakeFromSlumberLocked()
     __atomic_store_n(&gCp.slumbering, false, __ATOMIC_RELEASE);
     updateSharedStatus();
 
-    const uint64_t tWakeEnd = readCntvctEl0();
-    const uint64_t sleepMs = (tWakeStart > gCp.slumberEnterCntvct)
-        ? (((tWakeStart - gCp.slumberEnterCntvct) * 1000ULL) / 19200000ULL)
+    const uint64_t tWakeEndUs = nowUs();
+    const uint64_t sleepMs = (gCp.slumberEnterUs != 0ULL && tWakeStartUs > gCp.slumberEnterUs)
+        ? ((tWakeStartUs - gCp.slumberEnterUs) / 1000ULL)
         : 0ULL;
-    const uint64_t wakeUs = (tWakeEnd > tWakeStart)
-        ? (((tWakeEnd - tWakeStart) * 1000000ULL) / 19200000ULL)
+    const uint64_t wakeUs = (tWakeEndUs > tWakeStartUs)
+        ? (tWakeEndUs - tWakeStartUs)
         : 0ULL;
 
     __atomic_add_fetch(&gCp.slumberWakes, 1ULL, __ATOMIC_RELAXED);
@@ -1563,7 +1556,7 @@ static bool enterSlumberLocked(bool forceWaitIdle)
     }
 
     gCp.savedAlwaysOnTicks = readAlwaysOnRawLocked();
-    gCp.slumberEnterCntvct = readCntvctEl0();
+    gCp.slumberEnterUs = nowUs();
 
     if (gCp.preemptAllocated)
         gmuWr(gCp.gmuCore, kRegGmuPreemptKeepalive, 0u);
@@ -3014,8 +3007,10 @@ uint64_t x1eGpuReadTimestamp()
     IOLockLock(gCp.lock);
     uint64_t ts = 0ULL;
     if (__atomic_load_n(&gCp.slumbering, __ATOMIC_ACQUIRE)) {
-        ts = x1e_slumber::interpolateAlwaysOnCounter(
-            gCp.savedAlwaysOnTicks, gCp.slumberEnterCntvct, readCntvctEl0());
+        const uint64_t now = nowUs();
+        const uint64_t elapsedUs = (now > gCp.slumberEnterUs) ? (now - gCp.slumberEnterUs) : 0ULL;
+        const uint64_t deltaTicks = (elapsedUs * 192ULL) / 10ULL; // 19.2 MHz XO clock
+        ts = x1e_slumber::interpolateAlwaysOnCounter(gCp.savedAlwaysOnTicks, 0ULL, deltaTicks);
     } else {
         ts = readAlwaysOnRawLocked();
     }
