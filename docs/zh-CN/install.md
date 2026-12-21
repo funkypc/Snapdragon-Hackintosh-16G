@@ -31,9 +31,9 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 笔记本 | 联想 Yoga Slim 7x Gen 9（型号 **83ED**，国内名 YOGA Air 14s 骁龙版），X1E-78-100。目前只验证过 32 GB 内存版本 |
+| 笔记本 | 联想 Yoga Slim 7x Gen 9（型号 **83ED**，国内名 YOGA Air 14s 骁龙版），X1E-78-100。16 GB 和 32 GB 内存版本均已验证；见 [16 GB 支持](16gb.md) |
 | 存储 | NVMe 上至少 **100 GB** 未分配空间给 macOS（仅够最小验证，日常装软件建议 **≥ 200 GB**），Linux 侧另需约 **60 GB** 存放构建产物 |
-| Mac | 一台 Apple 芯片 Mac：制作系统盘（第 4.2 步）必须用到，之后还用来编译 GPU Metal 插件、音频 HAL 插件和视频守护进程 |
+| Mac | 可选：系统盘可以在 Linux 上用 macOS-DroidVM 制作，见[不需要 Apple Silicon Mac 的安装流程](mac-free.md)。只有不在已启动的 Yoga 或 CI 上运行的额外步骤才需要 Mac |
 | 可选 | 一个 USB-C 有线网卡（方便调试） |
 
 ### 软件
@@ -116,6 +116,8 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 
 ### 4.2 系统盘（在 Apple Silicon Mac 上制作）
 
+> 不需要 Apple Silicon Mac 的 Linux 实测流程见[不需要 Apple Silicon Mac 的安装流程](mac-free.md)。下面的步骤是在 Mac 上使用 `tart`。
+
 系统盘**不是**用 DroidVM 的 `product.py disk` 做的。维护者的做法（实测）：
 
 1. 在 Mac 上用你自己下载的 `UniversalMac_27.3_26C60_Restore.ipsw` 通过 [tart](https://github.com/cirruslabs/tart) 安装一台虚拟机。这走的是 Apple 自己的安装器（Virtualization.framework），磁盘大小不要超过第 3 步的 `pA`：
@@ -128,6 +130,21 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 2. 用 [xnulinux](https://github.com/AFK-surf/xnulinux) 的 `scripts/mk-macvm-disk.sh`（GPL-2.0，在 Mac 上运行）定制 Data 卷：本地用户与自动登录、跳过设置助理、关掉没有对应硬件的守护进程、把 cryptex 内容放到 dyld 不嫁接也能找到的位置等。`SRC=~/.tart/vms/x1e-mac/disk.img` 指定输入，产物是 `../macvm/mac.img`，同目录的 `mac.conf` 里有第 5 步要用的 `ROOT_UUID` 和 `BOOT_UUID`。这个脚本是为 xnulinux 的 hosted 场景写的：它需要 `GPU=` 指向一个 CPU Metal bundle（xnulinux 的 `gpu/xnu-cpu-metal`），最后几行会把镜像传进 xnulinux 虚拟机，没有那台虚拟机时这几行会失败，此时 `mac.img` 和 `mac.conf` 已经写好，可以忽略。
 
    > 如需[灵动岛按需显示](#dynamic-island)，在复制镜像前完成第 6.2 节的 Mac 操作。
+
+   **写盘前把 `x1e-absentd` 装进 Data 卷。** 所有启动项都带 `k27-deny-exec=...`，把被拒绝的守护进程重定向到 `/usr/local/libexec/x1e-absentd`（补丁 0022）。如果没有这个替身，launchd 仍会接受这些作业声明的 Mach 服务，却永远无法启动守护进程，调用方会在同步 XPC 上一直等下去。在 Mac 上编译，挂接镜像并读写挂载其 **Data** 卷，对该挂载点运行安装脚本，然后卸载并分离镜像：
+
+   ```bash
+   tools/stage4-absentd/build.sh
+   IMAGE=../macvm/mac.img   # 第 2 步生成的 mac.img
+   hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMAGE"
+   diskutil apfs list
+   mkdir -p build/absentd-data
+   sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$PWD/build/absentd-data"   # 换成 Data 卷
+   sudo tools/stage4-absentd/install-absentd.sh "$PWD/build/absentd-data"
+   sudo umount "$PWD/build/absentd-data" && hdiutil detach /dev/diskN
+   ```
+
+   安装脚本会把 `/usr/local/libexec/x1e-absentd` 写成 `root:wheel`、权限 `0755`。在已启动的机器上，不带根目录参数运行同一脚本即可（独立副本可设 `X1E_ABSENTD_BIN=/path/to/x1e-absentd`）；launchd 大约 10 秒内会重试被拒绝的守护进程。macOS 上 `build.sh` 使用本机 clang 并做 ad-hoc 签名；Linux 上仍用 macOS SDK 和 `ld64.lld` 交叉编译。镜像里请保持 `com.apple.talagent` 禁用；启用它会让新开的 AppKit 应用在等待 `com.apple.window_proxies` 时挂起。
 
 3. 把 `mac.img` 拷到 Yoga 的 Linux 上，写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
 
@@ -173,6 +190,15 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 - `X1E_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
 
 打开 `config/machine.env`，确认 10 个字段都已填好。
+
+**16 GB** 内存的 Yoga Slim 7x（83ED）还需要在 `config/machine.env` 中设置内存映射：
+
+```bash
+X1E_DRAM_BASE=0x880000000
+X1E_DRAM_SIZE=0x380000000
+```
+
+32 GB 机型请将这两项留空。实测布局与验证步骤见 [16 GB 支持](16gb.md)。
 
 ## 6. 构建引导器与内核
 
@@ -382,12 +408,12 @@ sudo tools/deploy-esp.sh
 | **启动参数长度限制** | 仅限 ASCII，有效长度 **≤ 1,023 字节**（XNU `BOOT_LINE_LENGTH` = 1,024；`macos-dp` 已占 1,009 字节，仅剩 14 字节）。追加 `x1e-camera=3`、`x1e-apfs-grow=1` 等参数前先运行 `python3 tools/check-bootargs-len.py` |
 | **关闭系统自动更新** | 避免 macOS 自动升级破坏已配套的 `26C60` 信任缓存与驱动基线：将 `/Library/Preferences/com.apple.SoftwareUpdate.plist` 中 `AutomaticDownload`、`AutomaticallyInstallMacOSUpdates`、`ConfigDataInstall`、`CriticalUpdateInstall` 设为 `0` |
 | **新盘必查配置（自制盘防踩坑）** | 若按第 4.2 步自制全新系统盘，核对：① launchd 已禁用 `com.apple.watchdogd`（漏配会在开机 ~90 秒触发 `watchdogd exited` panic）；② `/Library/Preferences/com.apple.windowserver.plist` 与 `.GlobalPreferences.plist` 已设 `CAEnableFramebufferCompression=0`、`CAEnableIOSurfaceCompression=0`、`CAEnableDeepFramebuffer=0`（防黑屏仅见鼠标）；③ 已安装并签名 `x1e-absentd` |
-| **GPU 加速** | 在 Mac（Apple Silicon 或 Intel `x86_64`）上先运行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（拉取 NativeMetal `f884d7e` 与 Mesa `85fda3b`，打上 `v59` 补丁并编译 Mesa），再运行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 生成 `NativeAdrenoMetalV2.bundle`，再运行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装 |
-| **外接显示器 / 触控屏** | 在 Mac 上执行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 和 `x1e-display-ready.sh` 复制到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 复制到 `/Library/LaunchDaemons/`（属主 `root:wheel`），再从启动菜单选 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 个 USB-C 口都能接 DP 显示器，带触控的显示器一根线即可 |
+| **GPU 加速** | 可以直接运行 GitHub Actions 的 **Native Metal bundle** 工作流（`.github/workflows/native-metal.yml`），下载 `NativeAdrenoMetalV2-bundle` artifact 后用 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装；也可以在 Mac 或已启动的 Yoga 终端中先运行一次 `MAC_HOST=<主机> tools/stage4-native-metal/prepare-sources-on-mac.sh`（拉取 NativeMetal `f884d7e` 与 Mesa `85fda3b`，打上 `v59` 补丁并编译 Mesa），再运行 `MAC_HOST=<主机> tools/stage4-native-metal/build-bundle-on-mac.sh`，最后用同一条 `TARGET=...` 命令安装 |
+| **外接显示器 / 触控屏** | 在 Mac 或已启动的 Yoga 终端中执行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 和 `x1e-display-ready.sh` 复制到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 复制到 `/Library/LaunchDaemons/`（属主 `root:wheel`），再从启动菜单选 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 个 USB-C 口都能接 DP 显示器，带触控的显示器一根线即可 |
 | **Wi-Fi** | 在 Yoga 的终端执行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然后在菜单栏选择网络 |
 | **蓝牙** | 在 Mac 或 Yoga 的 macOS 上运行 `tools/stage5-bt/build-bluetool-macos.sh`，在 Yoga 上安装 `sudo install -o root -g wheel -m 755 build/stage5-bt/x1e-bluetool /usr/local/libexec/x1e-bluetool`（若在 Linux 交叉编译，需在靶机补做 `sudo codesign -s - -f /usr/local/libexec/x1e-bluetool`）和 `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1e.bluetool.plist /Library/LaunchDaemons/org.x1e.bluetool.plist`，再执行 `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1e.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1e.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd`（避免系统原版 `BlueTool` 退出码 `1` 致蓝牙停在 `Address: NULL / State: Off`） |
 | **音频 / 传感器固件** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 复制到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
-| **音频 HAL / 视频硬件加速** | 在 Mac 上分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **音频 HAL / 视频硬件加速** | 在 Mac 或已启动的 Yoga 终端中分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 | **守护替身与 Apple 账户（`x1e-absentd`）** | `config/unixnu.toml` 的 `k27-deny-exec` 会将 `mobileactivationd`、`ospredictiond`、`dasd`、`watchdogd` 重定向到 `/usr/local/libexec/x1e-absentd`（立即关闭其 Mach 服务连接）。在 Mac 或 Yoga 上运行 `tools/stage4-absentd/build.sh`，安装已签名的 `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1e-absentd /usr/local/libexec/x1e-absentd`；若复用的旧系统盘曾在 `launchd` 禁用过 `com.apple.mobileactivationd`、`com.apple.apsd` 或 `com.apple.fairplayd`，需执行 `sudo launchctl enable` 重新启用（否则登录 Apple 账户时 `akd` 会在同步 XPC 等待 `mobileactivationd` 上每次卡满 60s × 3 超时转圈） |
 | **共享 Metal 着色器 / PCM 缓存** | 可选：在 macOS 上运行 `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` 预热 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`（供 Chromium/WebKit 等沙盒进程只读复用），并用 `tools/stage4-native-metal/sync-shared-air-cache.sh` 同步共享 IR3 缓存 |
 
@@ -397,12 +423,16 @@ sudo tools/deploy-esp.sh
 - **Metal AIR-to-IR3 并行着色器编译调优**：`NativeAdrenoMetalV2` 默认启用 4 槽并行 AIR-to-IR3 编译池（`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`）并并行编译冷启动 VS/FS 管线阶段。调试时可设 `NATIVE_METAL_AIR_COMPILER_WORKERS=1` 退回单槽串行编译，或通过 `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` 调整空闲释放超时。
 - **可选三口 USB4 / 雷电 4（`X1E_USB4=1`）**：在 Linux 下从**只读挂载**的 Windows 分区提取并校验本地 uC 固件（绝不提交至 git）：`tools/usb4/extract-uc-fw.sh <只读挂载路径>/Windows/System32/drivers/QcUsb4Filter8380.sys`；随后使用 `X1E_KC_PROFILE=26C60 X1E_USB4=1 bash tools/stage1-kc/build-kc-x1e.sh` 构建，并选择 `config/unixnu.toml` 中带 `x1e-usb4=7` 的 `macos-usb4` 启动项（按位掩码启用 Port 0/1/2；`verify_26c60.py --usb4-u1` 会核验 `com.x1e.driver.Usb4`）。
 - **“照片”启动退出或图库缩略图空白（[社区实测 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)）**。主线已合入 Photos/Color XR 像素与色域修复（PR #10，`b7acd86`），可选 `X1E_PHOTOS_XR=1` 构建现已同时修复 Color LCD 下“所有照片 / 月 / 年”图库缩略图空白与 NEON 554 写回（详见 [Photos XR 说明](../../tools/stage4-native-metal/photos/README.md)；默认仍为 `X1E_PHOTOS_XR=0`）。若仍在使用旧版或日志出现 `unsupported extended range format`，可将内屏颜色描述文件从 Color LCD 临时切为 sRGB IEC61966-2.1，再打开“照片”，遇到恢复提示选“不重新打开”。
-- **16 GiB 内存版 83ED 布局（[社区实测 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。社区实测表明 16 GiB 版 Yoga Slim 7x（83ED）的 `dram-base` 同为 `0x880000000`，仅物理 DRAM 区间为 `0x800000000 .. 0xC00000000`（32 GiB 为 `0x800000000 .. 0x1000000000`）；移植时需按实际容量调整窗口终点并在真机验证。
-- **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 固定为 83ED 的 12 核三簇和 32 GiB DRAM 布局，X1P-42-100 与 16 GiB 机型适配欢迎在 #7 汇总。
+- **16 GiB 内存版 83ED 布局（[社区实测 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。现已支持：在 `config/machine.env` 中设置 `X1E_DRAM_BASE=0x880000000` 和 `X1E_DRAM_SIZE=0x380000000`，见 [16 GB 支持](16gb.md)。默认仍为 32 GiB 布局。
+- **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 默认为 83ED 的 12 核三簇和 32 GiB DRAM 布局；16 GiB 变体通过 `X1E_DRAM_*` 支持。X1P-42-100 适配欢迎在 #7 汇总。
 
 - **冷启动后时钟停在 `2026-12-02` 无法同步（实测）**。`ArmDTPlatform` 在无硬件 RTC 读回时以 `2026-12-02` 作为开机底值，联网后由 `timed` 通过 NTP 校回。若本机代理工具开启了 **TUN + Fake-IP** 模式，需对 UDP 123 配置直连（`DST-PORT,123,DIRECT`）并在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 与 `time*.g.aaplimg.com`，否则 `timed` 会因 Fake-IP 超时无法校时。
 - **「系统设置 → 用户与群组」修改登录密码报 `5103`（实测）**。由于缺少 Apple SEP，`SecureToken` 不可用，属于当前架构限制而非装机损坏。
 - **已知预期现象（勿误判为故障）**。冷启动 Wi-Fi 自动关联约需 90–100 秒；开机偶发一次 `locationd` 报告（系统自动拉起）与日志里的 `MTLAssetUpgraderD` / `akd BAA failed` 均属已知背景噪声，不影响日常使用。
+- **新开的 AppKit 应用只弹图标或卡住（窗口恢复）**。若应用卡在 `_NSPersistentUIEstablishTalagentCommunication`，保持 `com.apple.talagent` 禁用。启用它会启动 `talagentd`，但它从不回应 `com.apple.window_proxies` 请求，会让每个新启动的 AppKit 应用阻塞。恢复方法：运行 `launchctl disable gui/501/com.apple.talagent`、`launchctl bootout gui/501/com.apple.talagent`，并结束仍在运行的 `talagentd`（从 `launchctl print gui/501/com.apple.talagent` 读取 `pid` 后执行 `kill -9 <pid>`）。`bootout` 之后查询会立刻以 `error = 3: No such process` 失败；这是预期且无害的（窗口恢复被禁用）。
+- **“隐私与安全性”面板卡住，或 `dasd`/`mobileactivationd`/`ospredictiond` 的调用方挂起**。启动参数带 `k27-deny-exec` 时，补丁 0022 会把这些守护进程重定向到 `/usr/local/libexec/x1e-absentd`；如果缺少该文件，launchd 会接受作业声明的 Mach 服务但永远无法启动守护进程，同步 XPC 调用方就会一直等待。按第 4.2 步安装替身后，确认 `sudo launchctl print system/com.apple.dasd` 显示正在运行的进程，而不是 `spawn scheduled`，并且 `posix_spawn(/usr/libexec/dasd), error 0x1 ...` 日志不再出现。可用 `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd` 试运行。安装替身后，如需正常的 Communication Trust 功能，可以让 `com.apple.communicationtrustd` 和 `com.apple.cmfsyncagent` 保持启用；`com.apple.talagent` 仍需保持禁用。
+- **`failed lookup ... error = 3: No such process`**。对可选或被有意禁用的服务来说这是正常日志，不是启用它们的理由。不要仅仅为了消除这条日志而启用 `com.apple.talagent`。
+- **本镜像上的诊断**：`ps`/`pgrep`/`pkill` 可能挂起；优先使用 `launchctl`、`sample <pid>` 和 `/usr/bin/log`。
 - **macOS 卡住或黑屏**：长按电源键关机，再开机就会按原来的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次启动的内核日志**：macOS 的驱动会把日志写到 iSC 分区尾部的 512 KiB 环形缓冲区。回到 Linux 后执行：
 

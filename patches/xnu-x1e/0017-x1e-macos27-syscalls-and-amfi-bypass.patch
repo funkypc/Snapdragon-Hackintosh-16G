@@ -17,7 +17,7 @@ diff --git i/bsd/kern/kern_descrip.c w/bsd/kern/kern_descrip.c
 index fac307f..4b8fd99 100644
 --- i/bsd/kern/kern_descrip.c
 +++ w/bsd/kern/kern_descrip.c
-@@ -113,11 +113,24 @@
+@@ -113,11 +113,28 @@
  #include <kern/waitq.h>
  #include <kern/ipc_kobject.h>
  #include <kern/ipc_misc.h>
@@ -34,7 +34,11 @@ index fac307f..4b8fd99 100644
 +	static int off = -1;
 +	if (off < 0) {
 +		int v = 0;
-+		off = PE_parse_boot_argn("amfi_get_out_of_my_way", &v, sizeof(v)) && v != 0;
++		off = PE_parse_boot_argn("mac-amfi-launch-permissive", &v, sizeof(v)) && v != 0;
++		if (!off) {
++			v = 0;
++			off = PE_parse_boot_argn("amfi_get_out_of_my_way", &v, sizeof(v)) && v != 0;
++		}
 +	}
 +	return off;
 +}

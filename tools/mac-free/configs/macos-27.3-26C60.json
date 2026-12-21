@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "macos-27.3-26C60",
+  "ipsw": {
+    "identifier": "Mac17,11",
+    "version": "27.3",
+    "buildid": "26C60",
+    "url": "https://updates.cdn-apple.com/2026FallFCS/1952b6a6-a97f-474e-882d-26dd7e2b32a8/UniversalMac_27.3_26C60_Restore.ipsw",
+    "filesize": 25970289534
+  }
+}

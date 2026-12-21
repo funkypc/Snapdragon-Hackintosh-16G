@@ -1,0 +1,34 @@
+{
+  "name": "26c60",
+  "tag": "27.3",
+  "inputs": {
+    "ipsws": [
+      {
+        "profile": "configs/macos-27.3-26C60.json",
+        "inventory": "inventory",
+        "identity": "k114sap",
+        "members": [
+          {"component": "StaticTrustCache", "to": "trust/StaticTrustCache"},
+          {"component": "Cryptex1,SystemTrustCache", "to": "trust/Cryptex1,SystemTrustCache"},
+          {"component": "Cryptex1,AppTrustCache", "to": "trust/Cryptex1,AppTrustCache"},
+          {"component": "Cryptex1,AppOS", "to": "app-cryptex/AppOS.dmg"},
+          {"component": "Cryptex1,SystemOS", "to": "dec/SystemOS.dmg", "aea": true},
+          {"component": "OS", "to": "os.raw", "aea": true}
+        ]
+      },
+      {
+        "profile": "configs/macos-27.3-26C60.json",
+        "inventory": "inventory",
+        "identity": "vma2macosap",
+        "members": [
+          {"component": "KernelCache", "to": "kernelcache.release.vma2"}
+        ]
+      }
+    ],
+    "kernel_collection": "kernelcache.release.vma2",
+    "trust_bundle": ["trust/StaticTrustCache", "trust/Cryptex1,SystemTrustCache", "trust/Cryptex1,AppTrustCache"]
+  },
+  "kc": {"source": "artifacts/27.3/kc26c60.bin", "output": "out/k27/kc-26c60.bin"},
+  "disk": {"dir": "artifacts/27.3/disk"},
+  "env": {"MACOS_TAG": "27.3"}
+}
