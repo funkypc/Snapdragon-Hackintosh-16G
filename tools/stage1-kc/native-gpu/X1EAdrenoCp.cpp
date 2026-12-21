@@ -300,12 +300,26 @@ struct IoMdSegProvider {
 
 template <uint32_t MaxPages>
 struct GpuPtArena {
+    static_assert((MaxPages & (MaxPages - 1u)) == 0u && MaxPages <= 32767u, "MaxPages must be power of two <= 32767");
+    static constexpr uint32_t kHashCap = MaxPages * 2u;
+    static constexpr uint32_t kHashMask = kHashCap - 1u;
+
     IOBufferMemoryDescriptor *md = nullptr;
     IOMemoryMap *ncMap = nullptr;
     uint64_t *base = nullptr;
     uint64_t pagePhys[MaxPages];
+    int16_t *hashIdx = nullptr; // heap-allocated in init() to keep kext __DATA compact
     uint32_t used = 0;
     uint64_t l2Blocks = 0;
+
+    static inline uint32_t physHash(uint64_t p)
+    {
+        uint64_t x = p >> 12;
+        x ^= x >> 16;
+        x *= 0x45d9f3bULL;
+        x ^= x >> 16;
+        return static_cast<uint32_t>(x) & kHashMask;
+    }
 
     bool init(bool writebackMap = false)
     {
@@ -319,11 +333,24 @@ struct GpuPtArena {
         if (!ncMap) return false;
         base = reinterpret_cast<uint64_t *>(ncMap->getVirtualAddress());
         memset(base, 0, MaxPages * 4096u);
+        if (!hashIdx)
+            hashIdx = static_cast<int16_t *>(IOMallocData(kHashCap * sizeof(int16_t)));
+        if (hashIdx) {
+            for (uint32_t i = 0; i < kHashCap; i++)
+                hashIdx[i] = -1;
+        }
         for (uint32_t i = 0; i < MaxPages; i++) {
             IOByteCount segLen = 0;
             IOPhysicalAddress pa = md->getPhysicalSegment(i * 4096u, &segLen);
             if (!pa || (pa & 4095ULL)) return false;
-            pagePhys[i] = static_cast<uint64_t>(pa);
+            const uint64_t p = static_cast<uint64_t>(pa);
+            pagePhys[i] = p;
+            if (hashIdx) {
+                uint32_t slot = physHash(p);
+                while (hashIdx[slot] >= 0)
+                    slot = (slot + 1u) & kHashMask;
+                hashIdx[slot] = static_cast<int16_t>(i);
+            }
         }
         used = 1; // page 0 = L1 root for 39-bit VA (T0SZ/T1SZ=25)
         l2Blocks = 0;
@@ -338,6 +365,18 @@ struct GpuPtArena {
 
     int findPageByPhys(uint64_t p) const
     {
+        if (hashIdx) {
+            uint32_t slot = physHash(p);
+            for (uint32_t probe = 0; probe < kHashCap; ++probe) {
+                const int16_t idx = hashIdx[slot];
+                if (idx < 0)
+                    return -1;
+                if (pagePhys[idx] == p)
+                    return (static_cast<uint32_t>(idx) < used) ? static_cast<int>(idx) : -1;
+                slot = (slot + 1u) & kHashMask;
+            }
+            return -1;
+        }
         for (uint32_t k = 0; k < used; k++) {
             if (pagePhys[k] == p) return static_cast<int>(k);
         }
@@ -440,7 +479,7 @@ struct CpState {
     volatile bool     slumbering = false;
     volatile bool     systemSleepBlocked = false;
     uint64_t          savedAlwaysOnTicks = 0ULL;
-    uint64_t          slumberEnterCntvct = 0ULL;
+    uint64_t          slumberEnterUs = 0ULL;
     volatile uint64_t slumberEntries = 0ULL;
     volatile uint64_t slumberWakes = 0ULL;
     volatile uint64_t slumberWarmWakes = 0ULL;
@@ -452,13 +491,6 @@ struct CpState {
     volatile uint64_t slumberMaxWakeUs = 0ULL;
 };
 static CpState gCp;
-
-static inline uint64_t readCntvctEl0()
-{
-    uint64_t v = 0;
-    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
-    return v;
-}
 
 static inline uint64_t readAlwaysOnRawLocked()
 {
@@ -1403,7 +1435,7 @@ static bool wakeFromSlumberLocked()
     if (!gpu || !smmu || !gmuCore)
         return false;
 
-    const uint64_t tWakeStart = readCntvctEl0();
+    const uint64_t tWakeStartUs = nowUs();
     bool coldFallback = false;
     if (!x1eGmuPowerUpFromSlumber(6u, &coldFallback)) {
         __atomic_add_fetch(&gCp.slumberFailures, 1ULL, __ATOMIC_RELAXED);
@@ -1467,12 +1499,12 @@ static bool wakeFromSlumberLocked()
     __atomic_store_n(&gCp.slumbering, false, __ATOMIC_RELEASE);
     updateSharedStatus();
 
-    const uint64_t tWakeEnd = readCntvctEl0();
-    const uint64_t sleepMs = (tWakeStart > gCp.slumberEnterCntvct)
-        ? (((tWakeStart - gCp.slumberEnterCntvct) * 1000ULL) / 19200000ULL)
+    const uint64_t tWakeEndUs = nowUs();
+    const uint64_t sleepMs = (gCp.slumberEnterUs != 0ULL && tWakeStartUs > gCp.slumberEnterUs)
+        ? ((tWakeStartUs - gCp.slumberEnterUs) / 1000ULL)
         : 0ULL;
-    const uint64_t wakeUs = (tWakeEnd > tWakeStart)
-        ? (((tWakeEnd - tWakeStart) * 1000000ULL) / 19200000ULL)
+    const uint64_t wakeUs = (tWakeEndUs > tWakeStartUs)
+        ? (tWakeEndUs - tWakeStartUs)
         : 0ULL;
 
     __atomic_add_fetch(&gCp.slumberWakes, 1ULL, __ATOMIC_RELAXED);
@@ -1524,7 +1556,7 @@ static bool enterSlumberLocked(bool forceWaitIdle)
     }
 
     gCp.savedAlwaysOnTicks = readAlwaysOnRawLocked();
-    gCp.slumberEnterCntvct = readCntvctEl0();
+    gCp.slumberEnterUs = nowUs();
 
     if (gCp.preemptAllocated)
         gmuWr(gCp.gmuCore, kRegGmuPreemptKeepalive, 0u);
@@ -2975,8 +3007,10 @@ uint64_t x1eGpuReadTimestamp()
     IOLockLock(gCp.lock);
     uint64_t ts = 0ULL;
     if (__atomic_load_n(&gCp.slumbering, __ATOMIC_ACQUIRE)) {
-        ts = x1e_slumber::interpolateAlwaysOnCounter(
-            gCp.savedAlwaysOnTicks, gCp.slumberEnterCntvct, readCntvctEl0());
+        const uint64_t now = nowUs();
+        const uint64_t elapsedUs = (now > gCp.slumberEnterUs) ? (now - gCp.slumberEnterUs) : 0ULL;
+        const uint64_t deltaTicks = (elapsedUs * 192ULL) / 10ULL; // 19.2 MHz XO clock
+        ts = x1e_slumber::interpolateAlwaysOnCounter(gCp.savedAlwaysOnTicks, 0ULL, deltaTicks);
     } else {
         ts = readAlwaysOnRawLocked();
     }
