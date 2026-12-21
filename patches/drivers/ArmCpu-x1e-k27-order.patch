@@ -35,7 +35,7 @@
    registerService ();
    __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_RELEASE);
    drainPending ();
-@@ -541,12 +544,14 @@
+@@ -541,11 +544,13 @@
      // Explicit A/B hardware diagnostic: do not touch GIC MMIO or enable an
      // interrupt source. CPU registration still happens; the timer is left off.
      setCPUState (kIOCPUStateRunning);
@@ -49,4 +49,3 @@
 +  bootInitialized = true;
    if (gSelfIpi) { signalCPU (this); }
  }
- 
