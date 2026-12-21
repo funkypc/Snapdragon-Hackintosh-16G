@@ -129,6 +129,21 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 
    > 如需[靈動島按需顯示](#dynamic-island)，請在複製映像前完成第 6.2 節的 Mac 操作。
 
+   **寫入磁碟前把 `x1e-absentd` 裝進 Data 卷宗。** 所有開機項目都帶 `k27-deny-exec=...`，把被拒絕的守護程序重定向到 `/usr/local/libexec/x1e-absentd`（補丁 0022）。如果沒有這個替身，launchd 仍會接受這些作業宣告的 Mach 服務，卻永遠無法啟動守護程序，呼叫方會在同步 XPC 上一直等下去。在 Mac 上編譯，掛接映像並以讀寫方式掛載其 **Data** 卷宗，對該掛載點執行安裝指令碼，然後卸載並分離映像：
+
+   ```bash
+   tools/stage4-absentd/build.sh
+   IMAGE=../macvm/mac.img   # 第 2 步產生的 mac.img
+   hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMAGE"
+   diskutil apfs list
+   mkdir -p build/absentd-data
+   sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$PWD/build/absentd-data"   # 換成 Data 卷宗
+   sudo tools/stage4-absentd/install-absentd.sh "$PWD/build/absentd-data"
+   sudo umount "$PWD/build/absentd-data" && hdiutil detach /dev/diskN
+   ```
+
+   安裝指令碼會把 `/usr/local/libexec/x1e-absentd` 寫成 `root:wheel`、權限 `0755`。在已啟動的機器上，不帶根目錄參數執行同一指令碼即可（獨立副本可設 `X1E_ABSENTD_BIN=/path/to/x1e-absentd`）；launchd 大約 10 秒內會重試被拒絕的守護程序。macOS 上 `build.sh` 使用本機 clang 並做 ad-hoc 簽署；Linux 上仍用 macOS SDK 和 `ld64.lld` 交叉編譯。映像中請保持 `com.apple.talagent` 停用；啟用它會讓新開的 AppKit 應用程式在等待 `com.apple.window_proxies` 時懸置。
+
 3. 把 `mac.img` 拷到 Yoga 的 Linux 上，寫入第 3 步建好的分割區（**寫之前務必再核對一次分割區編號**）：
 
 ```bash
@@ -403,6 +418,10 @@ sudo tools/deploy-esp.sh
 - **冷開機後時鐘停在 `2026-12-02` 無法同步（實測）**。`ArmDTPlatform` 在無硬體 RTC 讀回時以 `2026-12-02` 作為開機底值，連網後由 `timed` 透過 NTP 校回。若本機代理工具開啟了 **TUN + Fake-IP** 模式，需對 UDP 123 設定直連（`DST-PORT,123,DIRECT`）並在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 與 `time*.g.aaplimg.com`，否則 `timed` 會因 Fake-IP 逾時無法校時。
 - **「系統設定 → 使用者與群組」變更登入密碼報 `5103`（實測）**。由於缺少 Apple SEP，`SecureToken` 無法使用，屬於目前架構限制而非裝機損壞。
 - **已知預期現象（勿誤判為故障）**。冷開機 Wi-Fi 自動連線約需 90–100 秒；開機偶發一次 `locationd` 報告（系統自動重啟）與日誌中的 `MTLAssetUpgraderD` / `akd BAA failed` 皆屬已知背景雜訊，不影響日常使用。
+- **新開的 AppKit 應用程式只彈圖示或卡住（視窗回復）**。若應用程式卡在 `_NSPersistentUIEstablishTalagentCommunication`，保持 `com.apple.talagent` 停用。啟用它會啟動 `talagentd`，但它從不回應 `com.apple.window_proxies` 請求，會讓每個新啟動的 AppKit 應用程式阻塞。回復方法：執行 `launchctl disable gui/501/com.apple.talagent`、`launchctl bootout gui/501/com.apple.talagent`，並結束仍在執行的 `talagentd`（從 `launchctl print gui/501/com.apple.talagent` 讀取 `pid` 後執行 `kill -9 <pid>`）。`bootout` 之後查詢會立刻以 `error = 3: No such process` 失敗；這是預期且無害的（視窗回復被停用）。
+- **「隱私與安全性」面板卡住，或 `dasd`/`mobileactivationd`/`ospredictiond` 的呼叫方懸置**。開機參數帶 `k27-deny-exec` 時，補丁 0022 會把這些守護程序重定向到 `/usr/local/libexec/x1e-absentd`；如果缺少該檔案，launchd 會接受作業宣告的 Mach 服務但永遠無法啟動守護程序，同步 XPC 呼叫方就會一直等待。依第 4.2 步安裝替身後，確認 `sudo launchctl print system/com.apple.dasd` 顯示正在執行的程序，而不是 `spawn scheduled`，並且 `posix_spawn(/usr/libexec/dasd), error 0x1 ...` 紀錄不再出現。可用 `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd` 試執行。安裝替身後，如需正常的 Communication Trust 功能，可以讓 `com.apple.communicationtrustd` 和 `com.apple.cmfsyncagent` 保持啟用；`com.apple.talagent` 仍需保持停用。
+- **`failed lookup ... error = 3: No such process`**。對選用或被刻意停用的服務來說這是正常紀錄，不是啟用它們的理由。不要僅僅為了消除這條紀錄而啟用 `com.apple.talagent`。
+- **本映像上的診斷**：`ps`/`pgrep`/`pkill` 可能懸置；優先使用 `launchctl`、`sample <pid>` 和 `/usr/bin/log`。
 - **macOS 卡住或黑畫面**：長按電源鍵關機，再開機就會依原本的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次開機的核心日誌**：macOS 的驅動程式會把日誌寫到 iSC 分割區尾端的 512 KiB 環狀緩衝區。回到 Linux 後執行：
 

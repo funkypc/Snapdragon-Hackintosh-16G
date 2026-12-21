@@ -137,6 +137,21 @@ The system disk is **not** made with DroidVM's `product.py disk`. What the maint
 
    > For the [on-demand Dynamic Island](#dynamic-island), complete the Mac part of step 6.2 before copying the image.
 
+   **Install `x1e-absentd` into the Data volume before writing the image.** All boot entries pass `k27-deny-exec=...`, which redirects those daemons to `/usr/local/libexec/x1e-absentd` (patch 0022). Without the stand-in, launchd still accepts their Mach services but can never start the daemons, so clients can hang forever on synchronous XPC. Build it on the Mac, attach the image and mount its **Data** volume read-write, run the installer against that mount point, then detach the image:
+
+   ```bash
+   tools/stage4-absentd/build.sh
+   IMAGE=../macvm/mac.img   # the mac.img produced in step 2
+   hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMAGE"
+   diskutil apfs list
+   mkdir -p build/absentd-data
+   sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$PWD/build/absentd-data"   # substitute the Data volume
+   sudo tools/stage4-absentd/install-absentd.sh "$PWD/build/absentd-data"
+   sudo umount "$PWD/build/absentd-data" && hdiutil detach /dev/diskN
+   ```
+
+   The installer writes `/usr/local/libexec/x1e-absentd` as `root:wheel` mode `0755`. On an existing installation, run the same script without a root argument (or use `X1E_ABSENTD_BIN=/path/to/x1e-absentd` for a standalone copy); launchd retries the denied daemons within about 10 seconds. On macOS, `build.sh` uses native clang and ad-hoc signing; on Linux it still cross-compiles with the macOS SDK and `ld64.lld`. Leave `com.apple.talagent` disabled in the image; enabling it makes new AppKit apps hang waiting on `com.apple.window_proxies`.
+
 3. Copy `mac.img` to Linux on the Yoga and write it into the partitions from step 3 (**check the partition numbers again before writing**):
 
 ```bash
@@ -426,6 +441,10 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 - **Clock stays at `2026-12-02` after cold boot (measured)**. Without hardware RTC readback, `ArmDTPlatform` boots with a `2026-12-02` floor until `timed` syncs via NTP. If a local proxy runs in **TUN + Fake-IP** mode, bypass UDP 123 (`DST-PORT,123,DIRECT`) and add `time.apple.com`, `time.asia.apple.com`, `time.euro.apple.com`, and `time*.g.aaplimg.com` to `fake-ip-filter`; otherwise NTP times out on Fake-IP addresses.
 - **Changing the login password in System Settings fails with error `5103` (measured)**. Without an Apple SEP, `SecureToken` is unavailable; this is a known platform limitation rather than a broken install.
 - **Expected non-fatal boot behavior**. Cold-boot Wi-Fi auto-join takes ~90–100 s; an occasional `locationd` boot crash report (automatically restarted) and `MTLAssetUpgraderD` / `akd BAA failed` log entries are benign.
+- **New AppKit apps bounce or hang (window restoration)**. If an app hangs in `_NSPersistentUIEstablishTalagentCommunication`, keep `com.apple.talagent` disabled. Enabling it starts `talagentd`, but it never answers `com.apple.window_proxies` requests and blocks every newly launched AppKit app. Recover with `launchctl disable gui/501/com.apple.talagent`, `launchctl bootout gui/501/com.apple.talagent`, and terminate any remaining `talagentd` (read its `pid` from `launchctl print gui/501/com.apple.talagent` and run `kill -9 <pid>`). After `bootout`, lookups fail fast with `error = 3: No such process`; that is expected and harmless (window restoration is disabled).
+- **Privacy & Security pane hangs, or clients of `dasd`/`mobileactivationd`/`ospredictiond` stall**. With `k27-deny-exec` in the boot args, patch 0022 redirects those daemons to `/usr/local/libexec/x1e-absentd`; without that file launchd accepts the job's Mach services but can never spawn the daemon, so synchronous XPC callers wait forever. Install the stand-in as in step 4.2, then check that `sudo launchctl print system/com.apple.dasd` shows a running process rather than `spawn scheduled`, and that the `posix_spawn(/usr/libexec/dasd), error 0x1 ...` messages stop. A dry run is `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd`. After the stand-in is installed, `com.apple.communicationtrustd` and `com.apple.cmfsyncagent` can be left enabled if Communication Trust is needed; keep `com.apple.talagent` disabled.
+- **`failed lookup ... error = 3: No such process`**. This is normal for optional or intentionally disabled services and is not a reason to enable them. Do not enable `com.apple.talagent` merely to silence it.
+- **Diagnostics on this image**: `ps`/`pgrep`/`pkill` may hang; prefer `launchctl`, `sample <pid>`, and `/usr/bin/log`.
 - **macOS hangs or the screen stays black**: hold the power button to switch off. The next power-on follows your normal BootOrder back to Windows or Linux.
 - **Read the kernel log from the last boot**: the macOS drivers write their log into a 512 KiB ring at the end of the iSC partition. From Linux:
 
