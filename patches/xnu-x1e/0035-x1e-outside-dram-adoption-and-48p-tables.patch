@@ -484,7 +484,7 @@ diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
 index 1445093..46407ac 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -2166,6 +2166,101 @@ ml_release_deferred_pages(void)
+@@ -2166,6 +2166,103 @@ ml_release_deferred_pages(void)
  	ml_static_mfree_queue_up = false;
  }
  
@@ -571,10 +571,12 @@ index 1445093..46407ac 100644
 +		machine_info.max_mem += bytes;
 +		/* On macOS, hw.memsize (max_mem_actual) reports installed physical DRAM
 +		 * including firmware/TZ/GOP carveouts, while hw.memsize_usable (max_mem)
-+		 * reports the exact usable kernel-managed memory (see bsd/kern/kern_mib.c). */
-+		if (max_mem > (28ULL << 30) && max_mem <= (32ULL << 30)) {
-+			max_mem_actual = (32ULL << 30);
-+			mem_actual = (32ULL << 30);
++		 * reports the usable kernel memory (see bsd/kern/kern_mib.c). The ADT
++		 * dram-size spans dram-base..DRAM top; 0x800000000..dram-base is DRAM too. */
++		extern uint64_t gDramBase, gDramSize;
++		if (gDramSize != 0 && gDramBase >= 0x800000000ULL) {
++			max_mem_actual = gDramSize + (gDramBase - 0x800000000ULL);
++			mem_actual = max_mem_actual;
 +		}
 +	}
 +	ml_outside_memory_pages = adopted;

@@ -31,9 +31,9 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 
 | Item | Requirement |
 | --- | --- |
-| Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Only the 32 GB model has been tested |
+| Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Both the 16 GB and 32 GB models have been tested; see [16 GB support](16gb.md) |
 | Storage | At least **100 GB** of unallocated NVMe space for macOS (minimum for bring-up; **≥ 200 GB** recommended for daily use with apps), plus about **60 GB** on the Linux side for build output |
-| Mac | An Apple Silicon Mac. It is required to make the system disk (step 4.2) and later builds the GPU Metal plugin, the audio HAL plugin and the video daemon |
+| Mac | Optional. The system disk can be made on Linux with macOS-DroidVM; see [Installing without an Apple Silicon Mac](mac-free.md). A Mac is only needed for the optional steps that are not run on the booted Yoga or in CI |
 | Optional | A USB-C Ethernet adapter (handy for debugging) |
 
 ### Software
@@ -116,7 +116,9 @@ Follow DroidVM's `REPO-LAYOUT.md` for these two steps:
 
 ### 4.2 System disk (made on an Apple Silicon Mac)
 
-The system disk is **not** made with DroidVM's `product.py disk`. What the maintainer did (measured):
+> For the verified Linux-only path that requires no Apple Silicon Mac, see [Installing without an Apple Silicon Mac](mac-free.md). The steps below use `tart` on a Mac.
+
+The system disk in this section is **not** made with DroidVM's `product.py disk`. What the maintainer did (measured):
 
 1. On the Mac, install a VM with [tart](https://github.com/cirruslabs/tart) from a `UniversalMac_27.3_26C60_Restore.ipsw` you downloaded yourself. This runs Apple's own installer (Virtualization.framework). Keep the disk no larger than `pA` from step 3:
 
@@ -136,6 +138,21 @@ The system disk is **not** made with DroidVM's `product.py disk`. What the maint
    The script was written for xnulinux's hosted setup, so two things differ here. It needs `GPU=` pointing at a CPU Metal bundle (xnulinux's `gpu/xnu-cpu-metal`). Its last lines copy the image into the xnulinux VM; without that VM they fail, but by then `mac.img` and `mac.conf` are already written, so the error can be ignored.
 
    > For the [on-demand Dynamic Island](#dynamic-island), complete the Mac part of step 6.2 before copying the image.
+
+   **Install `x1e-absentd` into the Data volume before writing the image.** All boot entries pass `k27-deny-exec=...`, which redirects those daemons to `/usr/local/libexec/x1e-absentd` (patch 0022). Without the stand-in, launchd still accepts their Mach services but can never start the daemons, so clients can hang forever on synchronous XPC. Build it on the Mac, attach the image and mount its **Data** volume read-write, run the installer against that mount point, then detach the image:
+
+   ```bash
+   tools/stage4-absentd/build.sh
+   IMAGE=../macvm/mac.img   # the mac.img produced in step 2
+   hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMAGE"
+   diskutil apfs list
+   mkdir -p build/absentd-data
+   sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$PWD/build/absentd-data"   # substitute the Data volume
+   sudo tools/stage4-absentd/install-absentd.sh "$PWD/build/absentd-data"
+   sudo umount "$PWD/build/absentd-data" && hdiutil detach /dev/diskN
+   ```
+
+   The installer writes `/usr/local/libexec/x1e-absentd` as `root:wheel` mode `0755`. On an existing installation, run the same script without a root argument (or use `X1E_ABSENTD_BIN=/path/to/x1e-absentd` for a standalone copy); launchd retries the denied daemons within about 10 seconds. On macOS, `build.sh` uses native clang and ad-hoc signing; on Linux it still cross-compiles with the macOS SDK and `ld64.lld`. Leave `com.apple.talagent` disabled in the image; enabling it makes new AppKit apps hang waiting on `com.apple.window_proxies`.
 
 3. Copy `mac.img` to Linux on the Yoga and write it into the partitions from step 3 (**check the partition numbers again before writing**):
 
@@ -181,6 +198,15 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 - `X1E_BOOT_UUID`: the UUID of the Data volume's Volume Group, which is also the name of the folder under `Preboot/`
 
 Open `config/machine.env` and check that all 10 fields are filled in.
+
+On a **16 GB** Yoga Slim 7x (83ED), also set the memory map in `config/machine.env`:
+
+```bash
+X1E_DRAM_BASE=0x880000000
+X1E_DRAM_SIZE=0x380000000
+```
+
+Leave these blank on the 32 GB model. See [16 GB support](16gb.md) for the measured layout and verification steps.
 
 ## 6. Build the bootloader and kernel
 
@@ -405,12 +431,12 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 | **Boot-args length limit** | ASCII only, **≤ 1,023 usable bytes** (XNU `BOOT_LINE_LENGTH` = 1,024; `macos-dp` uses 1,009 bytes, leaving 14 bytes). Run `python3 tools/check-bootargs-len.py` before appending flags such as `x1e-camera=3` or `x1e-apfs-grow=1` |
 | **Disable macOS auto-updates** | To prevent an OS update from breaking your matched `26C60` trustcache and drivers, set `AutomaticDownload`, `AutomaticallyInstallMacOSUpdates`, `ConfigDataInstall`, and `CriticalUpdateInstall` to `0` in `/Library/Preferences/com.apple.SoftwareUpdate.plist` |
 | **Fresh Data-volume checks** | When building a fresh disk via step 4.2, verify: (1) `com.apple.watchdogd` is disabled in launchd (missing this causes a `watchdogd exited` panic ~90 s after boot); (2) `CAEnableFramebufferCompression=0`, `CAEnableIOSurfaceCompression=0`, and `CAEnableDeepFramebuffer=0` are set in `/Library/Preferences/com.apple.windowserver.plist` and `.GlobalPreferences.plist` (avoids black screen with cursor only); (3) `x1e-absentd` is installed and signed |
-| **GPU acceleration** | On a Mac (Apple Silicon or Intel `x86_64`), run `MAC_HOST=<your Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh` once (fetches NativeMetal `f884d7e` and Mesa `85fda3b`, applies the `v59` patches and builds Mesa), then `MAC_HOST=<your Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` to build `NativeAdrenoMetalV2.bundle`, then install it with `TARGET=user@<Yoga IP> tools/macos/install-native-metal.sh` |
-| **External displays / touch monitors** | On a Mac, run `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`. Copy `x1e-dp0d` and `x1e-display-ready.sh` to `/usr/local/libexec/` on the Yoga and `org.x1e.dp0.plist` and `org.x1e.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu. All 3 USB-C ports drive DP monitors; a touch monitor needs just one cable |
+| **GPU acceleration** | Either run the **Native Metal bundle** GitHub Actions workflow (`.github/workflows/native-metal.yml`), download the `NativeAdrenoMetalV2-bundle` artifact, and install it with `TARGET=user@<Yoga IP> tools/macos/install-native-metal.sh`; or build it on a Mac or in Terminal on the booted Yoga with `MAC_HOST=<host> tools/stage4-native-metal/prepare-sources-on-mac.sh` once (fetches NativeMetal `f884d7e` and Mesa `85fda3b`, applies the `v59` patches and builds Mesa), then `MAC_HOST=<host> tools/stage4-native-metal/build-bundle-on-mac.sh`, then install with the same `TARGET=...` command |
+| **External displays / touch monitors** | In Terminal on a Mac or the booted Yoga, run `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`. Copy `x1e-dp0d` and `x1e-display-ready.sh` to `/usr/local/libexec/` on the Yoga and `org.x1e.dp0.plist` and `org.x1e.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu. All 3 USB-C ports drive DP monitors; a touch monitor needs just one cable |
 | **Wi-Fi** | In Terminal on the Yoga: `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`, then pick a network from the menu bar |
 | **Bluetooth** | On a Mac or in macOS on the Yoga, run `tools/stage5-bt/build-bluetool-macos.sh`, then on the Yoga install `sudo install -o root -g wheel -m 755 build/stage5-bt/x1e-bluetool /usr/local/libexec/x1e-bluetool` (if cross-compiled on Linux, ad-hoc sign on the target with `sudo codesign -s - -f /usr/local/libexec/x1e-bluetool`) and `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1e.bluetool.plist /Library/LaunchDaemons/org.x1e.bluetool.plist`, then run `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1e.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1e.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd` (without this, stock `BlueTool` exits with code `1` and leaves Bluetooth stuck at `Address: NULL / State: Off`) |
 | **Audio / sensor firmware** | Copy `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` to `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` in macOS |
-| **Audio HAL / video acceleration** | On a Mac, run `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` and `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **Audio HAL / video acceleration** | In Terminal on a Mac or the booted Yoga, run `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` and `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 | **Stand-in daemon & Apple Account (`x1e-absentd`)** | `k27-deny-exec` in `config/unixnu.toml` redirects `mobileactivationd`, `ospredictiond`, `dasd` and `watchdogd` to `/usr/local/libexec/x1e-absentd` so their Mach service connections close immediately. Run `tools/stage4-absentd/build.sh` on a Mac or on the Yoga and install the signed binary with `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1e-absentd /usr/local/libexec/x1e-absentd`; if migrating an older system image where `com.apple.mobileactivationd`, `com.apple.apsd` or `com.apple.fairplayd` were disabled in `launchd`, re-enable them with `sudo launchctl enable` (otherwise `akd` blocks for 60s × 3 waiting on synchronous XPC to `mobileactivationd` during Apple Account sign-in) |
 | **Shared Metal shader / PCM cache** | Optional: run `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` on macOS to pre-seed `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>` for sandboxed apps (Chromium/WebKit), and `tools/stage4-native-metal/sync-shared-air-cache.sh` to share compiled IR3 shaders |
 
@@ -420,12 +446,16 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 - **Parallel Metal AIR-to-IR3 shader compiler tuning**: `NativeAdrenoMetalV2` defaults to 4 parallel AIR-to-IR3 compiler workers (`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`) and overlaps cold vertex/fragment stage compilation. Set `NATIVE_METAL_AIR_COMPILER_WORKERS=1` to serialize compilation for debugging, or `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` to tune idle worker teardown.
 - **Optional 3-port USB4 / Thunderbolt 4 (`X1E_USB4=1`)**: from Linux, extract and verify the local uC firmware from a **read-only** Windows mount (never committed to git): `tools/usb4/extract-uc-fw.sh <readonly-mount>/Windows/System32/drivers/QcUsb4Filter8380.sys`. Build with `X1E_KC_PROFILE=26C60 X1E_USB4=1 bash tools/stage1-kc/build-kc-x1e.sh`, and boot the `macos-usb4` entry with `x1e-usb4=7` in `config/unixnu.toml` (bitmask for ports 0/1/2; `verify_26c60.py --usb4-u1` checks `com.x1e.driver.Usb4`).
 - **Photos quits on launch or shows blank thumbnails ([community measurement #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5))**. `main` includes Photos/Color XR extended-range pixel fixes (PR #10, `b7acd86`), and the opt-in `X1E_PHOTOS_XR=1` build now also fixes blank All Photos / Months / Years thumbnails and speeds up NEON 554 writeback under Color LCD (see [Photos XR notes](../../tools/stage4-native-metal/photos/README.en.md); default remains `X1E_PHOTOS_XR=0`). On older builds encountering `unsupported extended range format`, temporarily switch the internal display from Color LCD to sRGB IEC61966-2.1, launch Photos, and decline window restoration.
-- **16 GiB 83ED memory layout ([community measurement #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9))**. Community measurement on a 16 GiB Yoga Slim 7x (83ED) shows the same `dram-base` (`0x880000000`) with physical DRAM spanning `0x800000000 .. 0xC00000000` (vs `0x800000000 .. 0x1000000000` on 32 GiB). Adjust the upper window bound accordingly and verify on hardware.
-- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT assumes the 12 cores, three clusters and 32 GiB DRAM layout of the 83ED; X1P-42-100 and 16 GiB porting reports are tracked in #7.
+- **16 GiB 83ED memory layout ([community measurement #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9))**. Supported: set `X1E_DRAM_BASE=0x880000000` and `X1E_DRAM_SIZE=0x380000000` in `config/machine.env`; see [16 GB support](16gb.md). The default remains the 32 GiB layout.
+- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT defaults to the 12 cores, three clusters and 32 GiB DRAM layout of the 83ED; the 16 GiB variant is supported through `X1E_DRAM_*`. X1P-42-100 porting reports are tracked in #7.
 
 - **Clock stays at `2026-12-02` after cold boot (measured)**. Without hardware RTC readback, `ArmDTPlatform` boots with a `2026-12-02` floor until `timed` syncs via NTP. If a local proxy runs in **TUN + Fake-IP** mode, bypass UDP 123 (`DST-PORT,123,DIRECT`) and add `time.apple.com`, `time.asia.apple.com`, `time.euro.apple.com`, and `time*.g.aaplimg.com` to `fake-ip-filter`; otherwise NTP times out on Fake-IP addresses.
 - **Changing the login password in System Settings fails with error `5103` (measured)**. Without an Apple SEP, `SecureToken` is unavailable; this is a known platform limitation rather than a broken install.
 - **Expected non-fatal boot behavior**. Cold-boot Wi-Fi auto-join takes ~90–100 s; an occasional `locationd` boot crash report (automatically restarted) and `MTLAssetUpgraderD` / `akd BAA failed` log entries are benign.
+- **New AppKit apps bounce or hang (window restoration)**. If an app hangs in `_NSPersistentUIEstablishTalagentCommunication`, keep `com.apple.talagent` disabled. Enabling it starts `talagentd`, but it never answers `com.apple.window_proxies` requests and blocks every newly launched AppKit app. Recover with `launchctl disable gui/501/com.apple.talagent`, `launchctl bootout gui/501/com.apple.talagent`, and terminate any remaining `talagentd` (read its `pid` from `launchctl print gui/501/com.apple.talagent` and run `kill -9 <pid>`). After `bootout`, lookups fail fast with `error = 3: No such process`; that is expected and harmless (window restoration is disabled).
+- **Privacy & Security pane hangs, or clients of `dasd`/`mobileactivationd`/`ospredictiond` stall**. With `k27-deny-exec` in the boot args, patch 0022 redirects those daemons to `/usr/local/libexec/x1e-absentd`; without that file launchd accepts the job's Mach services but can never spawn the daemon, so synchronous XPC callers wait forever. Install the stand-in as in step 4.2, then check that `sudo launchctl print system/com.apple.dasd` shows a running process rather than `spawn scheduled`, and that the `posix_spawn(/usr/libexec/dasd), error 0x1 ...` messages stop. A dry run is `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd`. After the stand-in is installed, `com.apple.communicationtrustd` and `com.apple.cmfsyncagent` can be left enabled if Communication Trust is needed; keep `com.apple.talagent` disabled.
+- **`failed lookup ... error = 3: No such process`**. This is normal for optional or intentionally disabled services and is not a reason to enable them. Do not enable `com.apple.talagent` merely to silence it.
+- **Diagnostics on this image**: `ps`/`pgrep`/`pkill` may hang; prefer `launchctl`, `sample <pid>`, and `/usr/bin/log`.
 - **macOS hangs or the screen stays black**: hold the power button to switch off. The next power-on follows your normal BootOrder back to Windows or Linux.
 - **Read the kernel log from the last boot**: the macOS drivers write their log into a 512 KiB ring at the end of the iSC partition. From Linux:
 

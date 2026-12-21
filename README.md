@@ -18,6 +18,7 @@
   <a href="docs/en/install.md">Install guide</a> ·
   <a href="docs/en/benchmarks.md">Benchmarks</a> ·
   <a href="docs/en/architecture.md">How it works</a> ·
+  <a href="docs/en/mac-free.md">Mac-free install</a> ·
   <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
@@ -25,6 +26,9 @@
 
 > [!WARNING]
 > This is experimental software, provided as is. Installing it can leave your device unbootable or lose data, so back up first and only try it on a spare machine. This is an independent, open-source, non-profit community project with no affiliation to Apple, Qualcomm or Lenovo. It does **not** distribute any Apple system files or Qualcomm/Lenovo firmware.
+
+> [!NOTE]
+> **About this fork.** This fork aims to make Snapdragon Hackintosh work on the **16 GB** Lenovo Yoga Slim 7x (83ED) and to document a setup workflow that does not require an Apple Silicon Mac. The measured 16 GB memory map, configuration and verification steps are in [16 GB support](docs/en/16gb.md).
 
 ## What is it
 
@@ -53,6 +57,7 @@ Smoothness: dragging a frosted-glass window over the Safari start page averages 
 | Feature | Status | Notes |
 | --- | :---: | --- |
 | Oryon CPU (3 clusters, 12 cores) | ✅ | All-core SMP, per-cluster DVFS, TSENS thermal control |
+| Memory | ✅ | 16 GB (14 GiB ADT span) and 32 GB (30 GiB) 83ED layouts verified; see [16 GB support](docs/en/16gb.md) |
 | Adreno X1-85 GPU | ✅ | Native Metal desktop compositing, OpenCL compute, optional [Photos XR / Color LCD compatibility](tools/stage4-native-metal/photos/README.en.md) (`X1E_PHOTOS_XR=1`, off by default; All Photos / Months / Years thumbnails fixed) |
 | Built-in 2944×1840 OLED | ✅ | 60 / 90 Hz, 9 HiDPI scales, auto-brightness, True Tone, [On-demand Dynamic Island](docs/en/install.md#dynamic-island) (optional), [lower menu bar with the island](docs/en/install.md#compact-menubar) (optional) |
 | NVMe SSD / APFS | ✅ | Boots from the internal SSD, APFS read/write, LBA write whitelist |
@@ -72,7 +77,7 @@ Smoothness: dragging a frosted-glass window over the Safari start page averages 
 | Sleep and wake | ⏳ | Not yet verified |
 | iPhone Mirroring / Sidecar / Handoff | ⏳ | Not yet verified |
 
-✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Only the Yoga Slim 7x (83ED, 32 GB) has been tested; other Snapdragon X laptops are unconfirmed.
+✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Only the Yoga Slim 7x (83ED, 16 GB and 32 GB) has been tested; other Snapdragon X laptops are unconfirmed.
 
 ## Quick start
 
@@ -81,7 +86,7 @@ The full walkthrough is in the **[install guide](docs/en/install.md)**. In short
 1. Keep Windows on the Yoga and install an aarch64 Linux next to it for building and deploying.
 2. Back up the ESP and partition table: `sudo tools/backup-boot.sh`.
 3. Free about 100 GB and create an APFS partition plus an iSC partition.
-4. Use [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) to build the kernelcache and system disk from a macOS 27.3 IPSW that you download yourself, then write the disk into the new partitions.
+4. Use [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) on the Yoga's Linux to build the kernelcache and system disk from a macOS 27.3 IPSW that you download yourself, then write the disk into the new partitions. The Linux-only system-disk workflow and first-boot staging are in [Installing without an Apple Silicon Mac](docs/en/mac-free.md).
 5. Generate a **unique** serial number and disk config for your machine: `tools/gen-identity.py` and `sudo tools/detect-disk-layout.py --write`.
 6. Build the bootloader and kernel: `tools/build-unixnu-efi.sh` and `tools/stage1-kc/build-kc-x1e.sh`.
 7. Deploy to the ESP and arm a one-time boot: `sudo tools/deploy-esp.sh`, then reboot.
