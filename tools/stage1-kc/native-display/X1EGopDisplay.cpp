@@ -1572,7 +1572,7 @@ static IOMemoryMap *gX1ETsensMaps[x1e_tsens::kNumControllers] = {};
 static volatile uint8_t *gX1ETsensBases[x1e_tsens::kNumControllers] = {};
 static bool gX1ETsensMapFailed = false;
 static x1e_tsens::Snapshot gX1ETsensLastSnap = {};
-static volatile int32_t gX1EThermalLimitC = 95;
+static volatile int32_t gX1EThermalLimitC = 80; // default 80 C: keeps chassis/fan under control; runtime override via debug.x1e_thermal_limit_c
 static volatile int32_t gX1EThermalState = 0; // 0=normal, 1=soft(2.52GHz), 2=crit(806MHz+GPU390)
 static volatile uint32_t gX1EThermalMaxLvl = 12u;
 
@@ -2430,7 +2430,7 @@ static int x1eThermalLimitCSysctl(struct sysctl_oid *oidp, void *arg1, int arg2,
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_thermal_limit_c, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
                   nullptr, 0, x1eThermalLimitCSysctl, "I",
-                  "X1E TSENS soft thermal throttle threshold in degC (70..105, default 95)");
+                  "X1E TSENS soft thermal throttle threshold in degC (70..105, default 80)");
 
 
 // ============================================================================
