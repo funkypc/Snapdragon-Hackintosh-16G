@@ -31,7 +31,7 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 
 | Item | Requirement |
 | --- | --- |
-| Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Only the 32 GB model has been tested |
+| Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Both the 16 GB and 32 GB models have been tested; see [16 GB support](16gb.md) |
 | Storage | At least **100 GB** of unallocated NVMe space for macOS (minimum for bring-up; **≥ 200 GB** recommended for daily use with apps), plus about **60 GB** on the Linux side for build output |
 | Mac | An Apple Silicon Mac. It is required to make the system disk (step 4.2) and later builds the GPU Metal plugin, the audio HAL plugin and the video daemon |
 | Optional | A USB-C Ethernet adapter (handy for debugging) |
@@ -181,6 +181,15 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 - `X1E_BOOT_UUID`: the UUID of the Data volume's Volume Group, which is also the name of the folder under `Preboot/`
 
 Open `config/machine.env` and check that all 10 fields are filled in.
+
+On a **16 GB** Yoga Slim 7x (83ED), also set the memory map in `config/machine.env`:
+
+```bash
+X1E_DRAM_BASE=0x880000000
+X1E_DRAM_SIZE=0x380000000
+```
+
+Leave these blank on the 32 GB model. See [16 GB support](16gb.md) for the measured layout and verification steps.
 
 ## 6. Build the bootloader and kernel
 
@@ -420,8 +429,8 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 - **Parallel Metal AIR-to-IR3 shader compiler tuning**: `NativeAdrenoMetalV2` defaults to 4 parallel AIR-to-IR3 compiler workers (`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`) and overlaps cold vertex/fragment stage compilation. Set `NATIVE_METAL_AIR_COMPILER_WORKERS=1` to serialize compilation for debugging, or `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` to tune idle worker teardown.
 - **Optional 3-port USB4 / Thunderbolt 4 (`X1E_USB4=1`)**: from Linux, extract and verify the local uC firmware from a **read-only** Windows mount (never committed to git): `tools/usb4/extract-uc-fw.sh <readonly-mount>/Windows/System32/drivers/QcUsb4Filter8380.sys`. Build with `X1E_KC_PROFILE=26C60 X1E_USB4=1 bash tools/stage1-kc/build-kc-x1e.sh`, and boot the `macos-usb4` entry with `x1e-usb4=7` in `config/unixnu.toml` (bitmask for ports 0/1/2; `verify_26c60.py --usb4-u1` checks `com.x1e.driver.Usb4`).
 - **Photos quits on launch or shows blank thumbnails ([community measurement #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5))**. `main` includes Photos/Color XR extended-range pixel fixes (PR #10, `b7acd86`), and the opt-in `X1E_PHOTOS_XR=1` build now also fixes blank All Photos / Months / Years thumbnails and speeds up NEON 554 writeback under Color LCD (see [Photos XR notes](../../tools/stage4-native-metal/photos/README.en.md); default remains `X1E_PHOTOS_XR=0`). On older builds encountering `unsupported extended range format`, temporarily switch the internal display from Color LCD to sRGB IEC61966-2.1, launch Photos, and decline window restoration.
-- **16 GiB 83ED memory layout ([community measurement #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9))**. Community measurement on a 16 GiB Yoga Slim 7x (83ED) shows the same `dram-base` (`0x880000000`) with physical DRAM spanning `0x800000000 .. 0xC00000000` (vs `0x800000000 .. 0x1000000000` on 32 GiB). Adjust the upper window bound accordingly and verify on hardware.
-- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT assumes the 12 cores, three clusters and 32 GiB DRAM layout of the 83ED; X1P-42-100 and 16 GiB porting reports are tracked in #7.
+- **16 GiB 83ED memory layout ([community measurement #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9))**. Supported: set `X1E_DRAM_BASE=0x880000000` and `X1E_DRAM_SIZE=0x380000000` in `config/machine.env`; see [16 GB support](16gb.md). The default remains the 32 GiB layout.
+- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT defaults to the 12 cores, three clusters and 32 GiB DRAM layout of the 83ED; the 16 GiB variant is supported through `X1E_DRAM_*`. X1P-42-100 porting reports are tracked in #7.
 
 - **Clock stays at `2026-12-02` after cold boot (measured)**. Without hardware RTC readback, `ArmDTPlatform` boots with a `2026-12-02` floor until `timed` syncs via NTP. If a local proxy runs in **TUN + Fake-IP** mode, bypass UDP 123 (`DST-PORT,123,DIRECT`) and add `time.apple.com`, `time.asia.apple.com`, `time.euro.apple.com`, and `time*.g.aaplimg.com` to `fake-ip-filter`; otherwise NTP times out on Fake-IP addresses.
 - **Changing the login password in System Settings fails with error `5103` (measured)**. Without an Apple SEP, `SecureToken` is unavailable; this is a known platform limitation rather than a broken install.

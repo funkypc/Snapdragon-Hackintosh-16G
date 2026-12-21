@@ -31,7 +31,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 笔记本 | 联想 Yoga Slim 7x Gen 9（型号 **83ED**，国内名 YOGA Air 14s 骁龙版），X1E-78-100。目前只验证过 32 GB 内存版本 |
+| 笔记本 | 联想 Yoga Slim 7x Gen 9（型号 **83ED**，国内名 YOGA Air 14s 骁龙版），X1E-78-100。16 GB 和 32 GB 内存版本均已验证；见 [16 GB 支持](16gb.md) |
 | 存储 | NVMe 上至少 **100 GB** 未分配空间给 macOS（仅够最小验证，日常装软件建议 **≥ 200 GB**），Linux 侧另需约 **60 GB** 存放构建产物 |
 | Mac | 一台 Apple 芯片 Mac：制作系统盘（第 4.2 步）必须用到，之后还用来编译 GPU Metal 插件、音频 HAL 插件和视频守护进程 |
 | 可选 | 一个 USB-C 有线网卡（方便调试） |
@@ -173,6 +173,15 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 - `X1E_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
 
 打开 `config/machine.env`，确认 10 个字段都已填好。
+
+**16 GB** 内存的 Yoga Slim 7x（83ED）还需要在 `config/machine.env` 中设置内存映射：
+
+```bash
+X1E_DRAM_BASE=0x880000000
+X1E_DRAM_SIZE=0x380000000
+```
+
+32 GB 机型请将这两项留空。实测布局与验证步骤见 [16 GB 支持](16gb.md)。
 
 ## 6. 构建引导器与内核
 
@@ -397,8 +406,8 @@ sudo tools/deploy-esp.sh
 - **Metal AIR-to-IR3 并行着色器编译调优**：`NativeAdrenoMetalV2` 默认启用 4 槽并行 AIR-to-IR3 编译池（`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`）并并行编译冷启动 VS/FS 管线阶段。调试时可设 `NATIVE_METAL_AIR_COMPILER_WORKERS=1` 退回单槽串行编译，或通过 `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` 调整空闲释放超时。
 - **可选三口 USB4 / 雷电 4（`X1E_USB4=1`）**：在 Linux 下从**只读挂载**的 Windows 分区提取并校验本地 uC 固件（绝不提交至 git）：`tools/usb4/extract-uc-fw.sh <只读挂载路径>/Windows/System32/drivers/QcUsb4Filter8380.sys`；随后使用 `X1E_KC_PROFILE=26C60 X1E_USB4=1 bash tools/stage1-kc/build-kc-x1e.sh` 构建，并选择 `config/unixnu.toml` 中带 `x1e-usb4=7` 的 `macos-usb4` 启动项（按位掩码启用 Port 0/1/2；`verify_26c60.py --usb4-u1` 会核验 `com.x1e.driver.Usb4`）。
 - **“照片”启动退出或图库缩略图空白（[社区实测 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)）**。主线已合入 Photos/Color XR 像素与色域修复（PR #10，`b7acd86`），可选 `X1E_PHOTOS_XR=1` 构建现已同时修复 Color LCD 下“所有照片 / 月 / 年”图库缩略图空白与 NEON 554 写回（详见 [Photos XR 说明](../../tools/stage4-native-metal/photos/README.md)；默认仍为 `X1E_PHOTOS_XR=0`）。若仍在使用旧版或日志出现 `unsupported extended range format`，可将内屏颜色描述文件从 Color LCD 临时切为 sRGB IEC61966-2.1，再打开“照片”，遇到恢复提示选“不重新打开”。
-- **16 GiB 内存版 83ED 布局（[社区实测 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。社区实测表明 16 GiB 版 Yoga Slim 7x（83ED）的 `dram-base` 同为 `0x880000000`，仅物理 DRAM 区间为 `0x800000000 .. 0xC00000000`（32 GiB 为 `0x800000000 .. 0x1000000000`）；移植时需按实际容量调整窗口终点并在真机验证。
-- **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 固定为 83ED 的 12 核三簇和 32 GiB DRAM 布局，X1P-42-100 与 16 GiB 机型适配欢迎在 #7 汇总。
+- **16 GiB 内存版 83ED 布局（[社区实测 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。现已支持：在 `config/machine.env` 中设置 `X1E_DRAM_BASE=0x880000000` 和 `X1E_DRAM_SIZE=0x380000000`，见 [16 GB 支持](16gb.md)。默认仍为 32 GiB 布局。
+- **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 默认为 83ED 的 12 核三簇和 32 GiB DRAM 布局；16 GiB 变体通过 `X1E_DRAM_*` 支持。X1P-42-100 适配欢迎在 #7 汇总。
 
 - **冷启动后时钟停在 `2026-12-02` 无法同步（实测）**。`ArmDTPlatform` 在无硬件 RTC 读回时以 `2026-12-02` 作为开机底值，联网后由 `timed` 通过 NTP 校回。若本机代理工具开启了 **TUN + Fake-IP** 模式，需对 UDP 123 配置直连（`DST-PORT,123,DIRECT`）并在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 与 `time*.g.aaplimg.com`，否则 `timed` 会因 Fake-IP 超时无法校时。
 - **「系统设置 → 用户与群组」修改登录密码报 `5103`（实测）**。由于缺少 Apple SEP，`SecureToken` 不可用，属于当前架构限制而非装机损坏。
