@@ -1235,9 +1235,9 @@ static void gpuDcvsThread(void *, wait_result_t)
     const uint32_t initAllowedMax = computeMaxAllowedOpp();
     uint32_t minOpp = (__atomic_load_n(&gX1EGpuSlumberMode, __ATOMIC_ACQUIRE) > 0) ? 1u : 2u; // G-2a: default 390 MHz (2) when Slumber disabled
     uint32_t maxOpp = initAllowedMax;
-    uint32_t wakeOpp = 6u; // 800 MHz wake boost target
-    uint32_t targetPct = 50u; // Balanced target: ramp quickly under load, let idle/light desktop downclock
-    uint32_t swapFloorOpp = 3u; // 550 MHz floor during passive desktop swaps (verified steady-state default)
+    uint32_t wakeOpp = 5u; // 744 MHz (bw=5, ACV=0) wake boost target
+    uint32_t targetPct = static_cast<uint32_t>(__atomic_load_n(&gX1EGpuDcvsTarget, __ATOMIC_RELAXED)); // 65% balanced power/perf UI ramp
+    uint32_t swapFloorOpp = static_cast<uint32_t>(__atomic_load_n(&gX1EGpuDcvsSwapOpp, __ATOMIC_RELAXED)); // 3 (550 MHz) floor during active swaps
     PE_parse_boot_argn("x1e-gpu-dcvs-min", &minOpp, sizeof(minOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-max", &maxOpp, sizeof(maxOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-target", &targetPct, sizeof(targetPct));
@@ -1577,9 +1577,9 @@ static void gpuDcvsThread(void *, wait_result_t)
 } // namespace
 
 volatile int32_t gX1EGpuOppLock = 0;
-volatile int32_t gX1EGpuDcvsTarget = 35;
+volatile int32_t gX1EGpuDcvsTarget = 65;
 volatile int32_t gX1EGpuDcvsSwapOpp = 3;
-volatile int32_t gX1EGpuAnimOpp = 5;
+volatile int32_t gX1EGpuAnimOpp = 3;
 volatile int32_t gX1EGpuComputeBoost = 0;
 volatile int32_t gX1EDdrBwFloor = 1;
 volatile int32_t gX1EGpuSlumberMode = 1;
@@ -1762,7 +1762,7 @@ void x1eGmuStartDcvs()
     uint32_t ddrFloorArg = 1u;
     PE_parse_boot_argn("x1e-ddr-bw-floor", &ddrFloorArg, sizeof(ddrFloorArg));
     __atomic_store_n(&gX1EDdrBwFloor, ddrFloorArg ? 1 : 0, __ATOMIC_RELEASE);
-    uint32_t animOppArg = 4u;
+    uint32_t animOppArg = static_cast<uint32_t>(__atomic_load_n(&gX1EGpuAnimOpp, __ATOMIC_RELAXED));
     PE_parse_boot_argn("x1e-gpu-anim-opp", &animOppArg, sizeof(animOppArg));
     if (animOppArg > maxAllowed) animOppArg = maxAllowed;
     __atomic_store_n(&gX1EGpuAnimOpp, static_cast<int32_t>(animOppArg), __ATOMIC_RELEASE);
