@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
-# 交叉编译 x1e-absentd（arm64，macOS 15+ ABI），产物 build/stage4-absentd/x1e-absentd；签名在靶机上用 codesign -s - 完成。
+# Build x1e-absentd (arm64, macOS 15+ ABI) to build/stage4-absentd/x1e-absentd.
+# Runs natively on macOS (Apple clang + ad-hoc codesign) or cross-compiles on Linux with a macOS SDK + ld64.lld.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SDK="${MACOS_SDK:-$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk}"
+SRC="$ROOT/tools/stage4-absentd/absentd.c"
 OUT="$ROOT/build/stage4-absentd"
+BIN="$OUT/x1e-absentd"
+COMMON=(-Os -Wall -Wextra -Werror -fblocks)
 mkdir -p "$OUT"
-/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -fuse-ld=lld -Os -Wall -Wextra -Werror -fblocks \
-  -framework CoreFoundation -o "$OUT/x1e-absentd" "$ROOT/tools/stage4-absentd/absentd.c"
-file "$OUT/x1e-absentd"
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  SDK="${MACOS_SDK:-$(xcrun --sdk macosx --show-sdk-path)}"
+  [[ -d "$SDK" ]] || { echo "macOS SDK not found: $SDK" >&2; exit 1; }
+  xcrun clang -target arm64-apple-macos15.0 -isysroot "$SDK" "${COMMON[@]}" \
+    -framework CoreFoundation -o "$BIN" "$SRC"
+  codesign --force --sign - "$BIN"
+  codesign --verify --strict "$BIN"
+else
+  SDK="${MACOS_SDK:-$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk}"
+  [[ -d "$SDK" ]] || { echo "macOS SDK not found: $SDK (set MACOS_SDK)" >&2; exit 1; }
+  /usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -fuse-ld=lld "${COMMON[@]}" \
+    -framework CoreFoundation -o "$BIN" "$SRC"
+fi
+file "$BIN" | grep -Eq 'Mach-O 64-bit (arm64 executable|executable arm64)'
+file "$BIN"
