@@ -18,6 +18,7 @@
   <a href="docs/zh-TW/install.md">安裝教學</a> ·
   <a href="docs/zh-TW/benchmarks.md">跑分與最佳化</a> ·
   <a href="docs/zh-TW/architecture.md">運作原理</a> ·
+  <a href="docs/zh-TW/mac-free.md">無 Mac 安裝</a> ·
   <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
@@ -85,7 +86,7 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 1. 在 Yoga 上保留 Windows，安裝一套 aarch64 Linux，用來建置與部署。
 2. 備份 ESP 與分割表：`sudo tools/backup-boot.sh`。
 3. 騰出約 100 GB 空間，新增 APFS 分割區與 iSC 分割區。
-4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 從你自行下載的 macOS 27.3 IPSW 產生核心快取與系統碟，再寫入新分割區。
+4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 在 Yoga 的 Linux 上從你自行下載的 macOS 27.3 IPSW 產生核心快取與系統碟，再寫入新分割區。Linux 端系統碟流程與首次開機預置見 [不需要 Apple Silicon Mac 的安裝流程](docs/zh-TW/mac-free.md)。
 5. 為本機產生**獨立的**序號與磁碟設定：`tools/gen-identity.py`、`sudo tools/detect-disk-layout.py --write`。
 6. 建置開機程式與核心：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1e.sh`。
 7. 部署到 ESP，並設定一次性開機項目：`sudo tools/deploy-esp.sh`，然後重新開機。

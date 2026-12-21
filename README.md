@@ -18,6 +18,7 @@
   <a href="docs/en/install.md">Install guide</a> ·
   <a href="docs/en/benchmarks.md">Benchmarks</a> ·
   <a href="docs/en/architecture.md">How it works</a> ·
+  <a href="docs/en/mac-free.md">Mac-free install</a> ·
   <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
@@ -85,7 +86,7 @@ The full walkthrough is in the **[install guide](docs/en/install.md)**. In short
 1. Keep Windows on the Yoga and install an aarch64 Linux next to it for building and deploying.
 2. Back up the ESP and partition table: `sudo tools/backup-boot.sh`.
 3. Free about 100 GB and create an APFS partition plus an iSC partition.
-4. Use [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) to build the kernelcache and system disk from a macOS 27.3 IPSW that you download yourself, then write the disk into the new partitions.
+4. Use [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) on the Yoga's Linux to build the kernelcache and system disk from a macOS 27.3 IPSW that you download yourself, then write the disk into the new partitions. The Linux-only system-disk workflow and first-boot staging are in [Installing without an Apple Silicon Mac](docs/en/mac-free.md).
 5. Generate a **unique** serial number and disk config for your machine: `tools/gen-identity.py` and `sudo tools/detect-disk-layout.py --write`.
 6. Build the bootloader and kernel: `tools/build-unixnu-efi.sh` and `tools/stage1-kc/build-kc-x1e.sh`.
 7. Deploy to the ESP and arm a one-time boot: `sudo tools/deploy-esp.sh`, then reboot.
