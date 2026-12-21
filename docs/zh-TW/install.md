@@ -33,7 +33,7 @@
 | --- | --- |
 | 筆電 | Lenovo Yoga Slim 7x Gen 9（型號 **83ED**，中國大陸名稱 YOGA Air 14s 驍龍版），X1E-78-100。目前只驗證過 32 GB 記憶體版本 |
 | 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS（僅夠最小驗證，日常安裝軟體建議 **≥ 200 GB**），Linux 端另需約 **60 GB** 存放建置產物 |
-| Mac | 一台 Apple 晶片 Mac：製作系統碟（第 4.2 步）必須用到，之後還用來編譯 GPU Metal 外掛、音訊 HAL 外掛與影片常駐程式 |
+| Mac | 選用：系統碟可以在 Linux 上用 macOS-DroidVM 製作，見[不需要 Apple Silicon Mac 的安裝流程](mac-free.md)。只有不在已開機的 Yoga 或 CI 上執行的額外步驟才需要 Mac |
 | 選用 | 一個 USB-C 有線網路卡（方便除錯） |
 
 ### 軟體
@@ -115,6 +115,8 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 - DroidVM 儲存庫沒有許可證，本專案不分發它的程式碼或補丁。維護者機器上對它的本地改動只是宿主環境適配：改用發行版自帶 LLVM 的路徑、不裝 Darling / AppleClang、給較新的 clang 加 `-Wno-unused-but-set-global`。KC 保留哪些 Apple kext（`tools/stage1-kc/kc-keep-x1e.txt`）和 `__BOOTDATA` 段佈局由 `build-kc-x1e.sh` 自己處理，不需要改 DroidVM 的 `kc-keep.txt` 或 `kc27-layout.py`。
 
 ### 4.2 系統碟（在 Apple Silicon Mac 上製作）
+
+> 不需要 Apple Silicon Mac 的 Linux 實測流程見[不需要 Apple Silicon Mac 的安裝流程](mac-free.md)。下列步驟是在 Mac 上使用 `tart`。
 
 系統碟**不是**用 DroidVM 的 `product.py disk` 做的。維護者的做法（實測）：
 
@@ -382,12 +384,12 @@ sudo tools/deploy-esp.sh
 | **開機參數長度上限** | 僅限 ASCII，有效長度 **≤ 1,023 位元組**（XNU `BOOT_LINE_LENGTH` = 1,024；`macos-dp` 已佔 1,009 位元組，僅剩 14 位元組）。追加 `x1e-camera=3`、`x1e-apfs-grow=1` 等參數前先執行 `python3 tools/check-bootargs-len.py` |
 | **關閉系統自動更新** | 避免 macOS 自動升級破壞已配套的 `26C60` 信任快取與驅動基線：將 `/Library/Preferences/com.apple.SoftwareUpdate.plist` 中 `AutomaticDownload`、`AutomaticallyInstallMacOSUpdates`、`ConfigDataInstall`、`CriticalUpdateInstall` 設為 `0` |
 | **新碟必查設定（自製碟避坑）** | 若依第 4.2 步自製全新系統碟，核對：① launchd 已停用 `com.apple.watchdogd`（漏設會在開機 ~90 秒觸發 `watchdogd exited` panic）；② `/Library/Preferences/com.apple.windowserver.plist` 與 `.GlobalPreferences.plist` 已設 `CAEnableFramebufferCompression=0`、`CAEnableIOSurfaceCompression=0`、`CAEnableDeepFramebuffer=0`（防黑畫面只見游標）；③ 已安裝並簽署 `x1e-absentd` |
-| **GPU 加速** | 在 Mac（Apple Silicon 或 Intel `x86_64`）上先執行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` 修補並編譯 Mesa），再執行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 產生 `NativeAdrenoMetalV2.bundle`，再執行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安裝 |
-| **外接顯示器 / 觸控螢幕** | 在 Mac 上執行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 與 `x1e-display-ready.sh` 複製到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 複製到 `/Library/LaunchDaemons/`（擁有者 `root:wheel`），再從開機選單選 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 個 USB-C 埠都能接 DP 顯示器，帶觸控的顯示器一條線即可 |
+| **GPU 加速** | 可以直接執行 GitHub Actions 的 **Native Metal bundle** 工作流程（`.github/workflows/native-metal.yml`），下載 `NativeAdrenoMetalV2-bundle` artifact 後用 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安裝；也可以在 Mac 或已開機的 Yoga 終端機先執行一次 `MAC_HOST=<主機> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` 修補並編譯 Mesa），再執行 `MAC_HOST=<主機> tools/stage4-native-metal/build-bundle-on-mac.sh`，最後用同一個 `TARGET=...` 指令安裝 |
+| **外接顯示器 / 觸控螢幕** | 在 Mac 或已開機的 Yoga 終端機執行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 與 `x1e-display-ready.sh` 複製到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 複製到 `/Library/LaunchDaemons/`（擁有者 `root:wheel`），再從開機選單選 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 個 USB-C 埠都能接 DP 顯示器，帶觸控的顯示器一條線即可 |
 | **Wi-Fi** | 在 Yoga 的終端機執行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然後在選單列選擇網路 |
 | **藍牙** | 在 Mac 或 Yoga 的 macOS 上執行 `tools/stage5-bt/build-bluetool-macos.sh`，在 Yoga 上安裝 `sudo install -o root -g wheel -m 755 build/stage5-bt/x1e-bluetool /usr/local/libexec/x1e-bluetool`（若於 Linux 交叉編譯，需在目標機補做 `sudo codesign -s - -f /usr/local/libexec/x1e-bluetool`）與 `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1e.bluetool.plist /Library/LaunchDaemons/org.x1e.bluetool.plist`，再執行 `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1e.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1e.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd`（避免系統原版 `BlueTool` 結束碼 `1` 導致藍牙停在 `Address: NULL / State: Off`） |
 | **音訊 / 感測器韌體** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 複製到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
-| **音訊 HAL / 影片硬體加速** | 在 Mac 上分別執行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 與 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **音訊 HAL / 影片硬體加速** | 在 Mac 或已開機的 Yoga 終端機分別執行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 與 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 | **守護替身與 Apple 帳號（`x1e-absentd`）** | `config/unixnu.toml` 的 `k27-deny-exec` 會將 `mobileactivationd`、`ospredictiond`、`dasd`、`watchdogd` 重新導向至 `/usr/local/libexec/x1e-absentd`（立即關閉其 Mach 服務連線）。在 Mac 或 Yoga 上執行 `tools/stage4-absentd/build.sh`，安裝已簽署的 `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1e-absentd /usr/local/libexec/x1e-absentd`；若沿用的舊系統碟曾在 `launchd` 停用過 `com.apple.mobileactivationd`、`com.apple.apsd` 或 `com.apple.fairplayd`，需執行 `sudo launchctl enable` 重新啟用（否則登入 Apple 帳號時 `akd` 會在同步 XPC 等待 `mobileactivationd` 上每次卡滿 60s × 3 逾時轉圈） |
 | **共享 Metal 著色器 / PCM 快取** | 選用：在 macOS 上執行 `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` 預熱 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`（供 Chromium/WebKit 等沙盒程序唯讀復用），並用 `tools/stage4-native-metal/sync-shared-air-cache.sh` 同步共享 IR3 快取 |
 

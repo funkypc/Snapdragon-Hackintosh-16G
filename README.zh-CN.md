@@ -18,6 +18,7 @@
   <a href="docs/zh-CN/install.md">安装教程</a> ·
   <a href="docs/zh-CN/benchmarks.md">跑分与优化</a> ·
   <a href="docs/zh-CN/architecture.md">工作原理</a> ·
+  <a href="docs/zh-CN/mac-free.md">无 Mac 安装</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
@@ -25,6 +26,9 @@
 
 > [!WARNING]
 > 这是实验性软件，按现状提供。安装可能导致设备无法启动或数据丢失，请先备份，只在备用机上尝试。本项目由社区独立开展，开源、非营利，与 Apple、高通、联想均无隶属关系。项目**不分发**任何 Apple 系统文件和高通、联想固件。
+
+> [!NOTE]
+> **关于本分支。** 本分支的目标是让 Snapdragon Hackintosh 支持 **16 GB** 内存的联想 Yoga Slim 7x（83ED），并整理一套不需要 Apple Silicon Mac 的安装流程。实测内存映射、配置和验证步骤见 [16 GB 支持](docs/zh-CN/16gb.md)。
 
 ## 这是什么
 
@@ -81,7 +85,7 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 1. 在 Yoga 上保留 Windows，安装一个 aarch64 Linux，用来构建和部署。
 2. 备份 ESP 和分区表：`sudo tools/backup-boot.sh`。
 3. 腾出约 100 GB 空间，新建 APFS 分区和 iSC 分区。
-4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 从你自己下载的 macOS 27.3 IPSW 生成内核缓存和系统盘，再写入新分区。
+4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 在 Yoga 的 Linux 上从你自己下载的 macOS 27.3 IPSW 生成内核缓存和系统盘，再写入新分区。Linux 端系统盘流程与首次启动预置见 [不需要 Apple Silicon Mac 的安装流程](docs/zh-CN/mac-free.md)。
 5. 为本机生成**独立的**序列号和磁盘配置：`tools/gen-identity.py`、`sudo tools/detect-disk-layout.py --write`。
 6. 构建引导器和内核：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1e.sh`。
 7. 部署到 ESP，并设置一次性启动项：`sudo tools/deploy-esp.sh`，然后重启。
