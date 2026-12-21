@@ -32,13 +32,13 @@
 | 項目 | 需求 |
 | --- | --- |
 | 筆電 | Lenovo Yoga Slim 7x Gen 9（型號 **83ED**，中國大陸名稱 YOGA Air 14s 驍龍版），X1E-78-100。目前只驗證過 32 GB 記憶體版本 |
-| 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS，Linux 端另需約 **60 GB** 存放建置產物 |
+| 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS（僅夠最小驗證，日常安裝軟體建議 **≥ 200 GB**），Linux 端另需約 **60 GB** 存放建置產物 |
 | Mac | 一台 Apple 晶片 Mac：製作系統碟（第 4.2 步）必須用到，之後還用來編譯 GPU Metal 外掛、音訊 HAL 外掛與影片常駐程式 |
 | 選用 | 一個 USB-C 有線網路卡（方便除錯） |
 
 ### 軟體
 
-- Yoga 上保留 **Windows 11**，另安裝一套 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 皆可），以 Limine、systemd-boot 或 GRUB 開機。之後所有指令都在這套 Linux 中執行。
+- Yoga 上保留 **Windows 11**，另安裝一套 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 皆可），以 Limine、systemd-boot 或 GRUB 開機。之後所有指令都在這套 Linux 中執行。若不想在 Yoga 本機切出第三個 Linux 分割區，也可僅保留 Windows 11 + macOS，在另一台 Linux / WSL2 主機完成編譯，再透過 Ubuntu Live USB 隨身碟部署到 ESP。
 - Linux 套件：`git`、`clang`、`lld`、`llvm`、`python3`、`make`、`patch`、`gptfdisk`（提供 `sgdisk`）、`efibootmgr`、`rsync`，以及 `uuid` 開發標頭檔。
 - `/lib/firmware` 中需有本機韌體（專案只在本機讀取，不會散布）：
   - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，來自 linux-firmware）
@@ -243,11 +243,18 @@ X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
 
 `26C60-control` 對照組使用步驟 4.1 的輸入。將 `profile` 改為該值，重新產生配套信任快取並建置。各組產物分別位於 `build/xnu-x1e/<profile>/efi/`。部署前依步驟 2 備份，在步驟 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 選擇實驗組。回復時從 Linux 用預設指令部署已備妥的 `legacy` 套件。首次開機後曾意外重啟，詳見[實測紀錄](benchmarks.md)。
 
-- **電池**。充電上限需將 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，兩者擁有者均為 `root:wheel`。重開機後檢查 `system_profiler SPPowerDataType`。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用於選配的歷史紀錄與 CPU 監測。
-- **相機**。在所選開機項目加上 `x1e-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 建置本機預覽，`bash tools/stage5-camera/cmio/build.sh` 建置延伸功能與安裝程式。系統相機需另行簽署並在系統設定中核准。實測使用開發簽署環境，預設設定下的啟用待驗。
+- **電池**。充電上限需將 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，兩者擁有者均為 `root:wheel`。重開機後檢查 `system_profiler SPPowerDataType`。如需命令列讀寫限充門檻，可在 Yoga 上編譯 `clang -O2 -arch arm64 -o /usr/local/bin/x1e-battery-set tools/macos/x1e-battery-set.c` 並做 ad-hoc 簽署。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用於選配的歷史紀錄與 CPU 監測。
+- **相機**。在所選開機項目加上 `x1e-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 建置本機預覽，`bash tools/stage5-camera/cmio/build.sh` 建置延伸功能與安裝程式。若沒有 Apple 付費開發者簽署環境，已在兩台 83ED（`26C60`）實測可行的免開發者帳號啟用流程如下：
+  1. 在 `unixnu.toml` 保留原預設項目（`lp-sip0=2050`）不變，另增一條非預設臨時維護項目，僅將 `lp-sip0=2050` 改為 `lp-sip0=2051`（放開 `CSR_ALLOW_UNTRUSTED_KEXTS` 單一位元，使 `sysextd` 放行 ad-hoc 簽署，無需開啟 `systemextensionsctl developer on`）。
+  2. 為避免系統相機啟用後 `WindowServer` 繪製隱私指示燈（`CASecureIndicatorLayer`）因缺少 `ExclaveOS` 資產而當機，掛載 `/System/Volumes/Preboot` 為可寫並補建符號連結指向系統內建原版架構（重開機後 `Preboot` 自動恢復唯讀，不修改任何 Apple 二進位檔）：
+     `sudo ln -s /System/Library/PrivateFrameworks/SILManagerAssets.framework /System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework`（先以 `mkdir -p` 建立上層目錄）。
+  3. 手動從臨時 `lp-sip0=2051` 項目開機一次，執行 `"/Applications/X1E Camera Extension.app/Contents/MacOS/X1ECameraInstaller"`，並在「系統設定 → 一般 → 登入項目與延伸功能 → 相機延伸功能」開啟 **X1E Camera**。
+  4. 重開機切回未修改的預設項目（`lp-sip0=2050`），`systemextensionsctl list` 仍自動維持 `[activated enabled]` 並枚舉 `X1E FaceTime HD Camera`，無永久性 SIP 降級。
 - **NPU 實驗**。兩種 26C60 設定都包含 CDSP 驅動程式。在具備 Hexagon 後端的 Linux LLVM 環境和 arm64 Mac 上分別執行 `bash tools/cdsp-npu/build.sh`，產物位於 `build/cdsp-npu/`。執行時另需本機 CDSP 韌體、DSP 模組、RPC 函式庫和已簽署的 `x1e-aned`。`ane_system/install-aned.sh` 會切換系統服務，配套回復指令稿為 `rollback-aned.sh`。 [**Hexagon NPU 編譯、部署與複測**](npu.md)
 
 <a id="dynamic-island"></a>
+
+**實驗性 GPU 跨佇列相依性追蹤**預設關閉。頁表回收和緩衝區擴充不需要開啟此選項。僅在診斷時為獨立的測試開機項目加入 `x1e-gpu-raw=1`。高負載下，等待相依工作可能逾時並拒絕提交。可在 IORegistry 查看 `X1EGpuRawWaitTimeout`。移除參數並重新開機即可還原預設路徑。兩種模式均保留明確的柵欄同步。
 
 ### 6.2 選配：靈動島按需顯示（僅限 26C60）
 
@@ -363,6 +370,8 @@ sudo reboot
 
 ## 7. 部署並開機
 
+部署指令碼在寫入 ESP 前會檢查各開機項目的參數。依 [DarwinBoot 原始碼](https://github.com/UniXNU/DarwinBoot/blob/5243c68/DarwinBootPkg/Driver/DarwinBoot.c)，參數只能使用 ASCII，含空格最多 1023 位元組。可先執行 `python3 tools/check-bootargs-len.py`。`macos-dp` 僅剩 14 位元組，暫時擴充容量請在 `macos` 項目附加 `x1e-apfs-grow=1`，完成後移除。
+
 ```bash
 sudo tools/deploy-esp.sh
 ```
@@ -384,15 +393,23 @@ sudo tools/deploy-esp.sh
 
 | 項目 | 做法 |
 | --- | --- |
-| **APFS 擴充** | 在開機參數中暫時加入 `x1e-apfs-grow=1`，開機一次，容器就會擴充至整個分割區 |
-| **GPU 加速** | 在 Mac 上先執行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` 修補並編譯 Mesa），再執行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 產生 `NativeAdrenoMetalV2.bundle`，再執行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安裝 |
+| **APFS 擴充** | 在開機參數中暫時加入 `x1e-apfs-grow=1`，開機一次，容器就會擴充至整個分割區；**擴充完成後務必從 `unixnu.toml` 移除該參數** |
+| **開機參數長度上限** | 僅限 ASCII，有效長度 **≤ 1,023 位元組**（XNU `BOOT_LINE_LENGTH` = 1,024；`macos-dp` 已佔 1,009 位元組，僅剩 14 位元組）。追加 `x1e-camera=3`、`x1e-apfs-grow=1` 等參數前先執行 `python3 tools/check-bootargs-len.py` |
+| **關閉系統自動更新** | 避免 macOS 自動升級破壞已配套的 `26C60` 信任快取與驅動基線：將 `/Library/Preferences/com.apple.SoftwareUpdate.plist` 中 `AutomaticDownload`、`AutomaticallyInstallMacOSUpdates`、`ConfigDataInstall`、`CriticalUpdateInstall` 設為 `0` |
+| **新碟必查設定（自製碟避坑）** | 若依第 4.2 步自製全新系統碟，核對：① launchd 已停用 `com.apple.watchdogd`（漏設會在開機 ~90 秒觸發 `watchdogd exited` panic）；② `/Library/Preferences/com.apple.windowserver.plist` 與 `.GlobalPreferences.plist` 已設 `CAEnableFramebufferCompression=0`、`CAEnableIOSurfaceCompression=0`、`CAEnableDeepFramebuffer=0`（防黑畫面只見游標）；③ 已安裝並簽署 `x1e-absentd` |
+| **GPU 加速** | 在 Mac（Apple Silicon 或 Intel `x86_64`）上先執行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` 修補並編譯 Mesa），再執行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 產生 `NativeAdrenoMetalV2.bundle`，再執行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安裝 |
 | **外接顯示器 / 觸控螢幕** | 在 Mac 上執行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 與 `x1e-display-ready.sh` 複製到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 複製到 `/Library/LaunchDaemons/`（擁有者 `root:wheel`），再從開機選單選 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 個 USB-C 埠都能接 DP 顯示器，帶觸控的顯示器一條線即可 |
 | **Wi-Fi** | 在 Yoga 的終端機執行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然後在選單列選擇網路 |
+| **藍牙** | 在 Mac 或 Yoga 的 macOS 上執行 `tools/stage5-bt/build-bluetool-macos.sh`，在 Yoga 上安裝 `sudo install -o root -g wheel -m 755 build/stage5-bt/x1e-bluetool /usr/local/libexec/x1e-bluetool`（若於 Linux 交叉編譯，需在目標機補做 `sudo codesign -s - -f /usr/local/libexec/x1e-bluetool`）與 `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1e.bluetool.plist /Library/LaunchDaemons/org.x1e.bluetool.plist`，再執行 `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1e.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1e.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd`（避免系統原版 `BlueTool` 結束碼 `1` 導致藍牙停在 `Address: NULL / State: Off`） |
 | **音訊 / 感測器韌體** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 複製到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
 | **音訊 HAL / 影片硬體加速** | 在 Mac 上分別執行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 與 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **守護替身與 Apple 帳號（`x1e-absentd`）** | `config/unixnu.toml` 的 `k27-deny-exec` 會將 `mobileactivationd`、`ospredictiond`、`dasd`、`watchdogd` 重新導向至 `/usr/local/libexec/x1e-absentd`（立即關閉其 Mach 服務連線）。在 Mac 或 Yoga 上執行 `tools/stage4-absentd/build.sh`，安裝已簽署的 `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1e-absentd /usr/local/libexec/x1e-absentd`；若沿用的舊系統碟曾在 `launchd` 停用過 `com.apple.mobileactivationd`、`com.apple.apsd` 或 `com.apple.fairplayd`，需執行 `sudo launchctl enable` 重新啟用（否則登入 Apple 帳號時 `akd` 會在同步 XPC 等待 `mobileactivationd` 上每次卡滿 60s × 3 逾時轉圈） |
+| **共享 Metal 著色器 / PCM 快取** | 選用：在 macOS 上執行 `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` 預熱 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`（供 Chromium/WebKit 等沙盒程序唯讀復用），並用 `tools/stage4-native-metal/sync-shared-air-cache.sh` 同步共享 IR3 快取 |
 
 ## 9. 還原與疑難排解
 
+- **Metal 著色器 / Clang PCM 快取排錯**：沙盒瀏覽器會將編譯後的 MSL/IR3 著色器持久化至 `<應用程式快取>/com.apple.metal/x1e-nmv2-v1/`，並唯讀復用 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`。如需排查快取問題，可設定 `NATIVE_METAL_DISABLE_RO_PCM=1` 關閉唯讀共享 PCM，或設定 `NATIVE_METAL_DISABLE_DISK_CACHE=1` 停用磁碟著色器快取。
+- **Metal AIR-to-IR3 平行著色器編譯調校**：`NativeAdrenoMetalV2` 預設啟用 4 槽平行 AIR-to-IR3 編譯池（`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`）並重疊冷啟動 VS/FS 管線階段編譯。除錯時可設 `NATIVE_METAL_AIR_COMPILER_WORKERS=1` 退回單槽序列編譯，或以 `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` 調整閒置釋放逾時。
 - **「照片」啟動退出或圖庫縮圖空白（[社群實測 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)）**。主線已合入 Photos/Color XR 像素與色域修復（PR #10，`b7acd86`），選用 `X1E_PHOTOS_XR=1` 建置現已同時修復 Color LCD 下「所有照片 / 月 / 年」圖庫縮圖空白與 NEON 554 寫回（詳見 [Photos XR 說明](../../tools/stage4-native-metal/photos/README.zh-TW.md)；預設仍為 `X1E_PHOTOS_XR=0`）。若仍在使用舊版或紀錄出現 `unsupported extended range format`，可將內建螢幕色彩描述檔從 Color LCD 暫時切為 sRGB IEC61966-2.1，再開啟「照片」，遇到回復提示選擇不重新開啟視窗。
 - **16 GiB 記憶體版 83ED 配置（[社群實測 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。社群實測顯示 16 GiB 版 Yoga Slim 7x（83ED）的 `dram-base` 同為 `0x880000000`，僅實體 DRAM 區間為 `0x800000000 .. 0xC00000000`（32 GiB 為 `0x800000000 .. 0x1000000000`）；移植時需依實際容量調整視窗終點並在實機驗證。
 - **其他機型（[移植討論 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下執行 `python3 tools/board-info.py` 讀取板型、CPU 拓撲、NVMe 控制器和內建螢幕模式。目前 ADT 固定為 83ED 的 12 核三叢集和 32 GiB DRAM 配置，X1P-42-100 與 16 GiB 機型適配歡迎於 #7 彙整。
@@ -401,6 +418,10 @@ sudo tools/deploy-esp.sh
 - **「隱私與安全性」面板卡住，或 `dasd`/`mobileactivationd`/`ospredictiond` 的呼叫方懸置**。開機參數帶 `k27-deny-exec` 時，補丁 0022 會把這些守護程序重定向到 `/usr/local/libexec/x1e-absentd`；如果缺少該檔案，launchd 會接受作業宣告的 Mach 服務但永遠無法啟動守護程序，同步 XPC 呼叫方就會一直等待。依第 4.2 步安裝替身後，確認 `sudo launchctl print system/com.apple.dasd` 顯示正在執行的程序，而不是 `spawn scheduled`，並且 `posix_spawn(/usr/libexec/dasd), error 0x1 ...` 紀錄不再出現。可用 `XPC_SERVICE_NAME=com.apple.dasd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd` 試執行。安裝替身後，如需正常的 Communication Trust 功能，可以讓 `com.apple.communicationtrustd` 和 `com.apple.cmfsyncagent` 保持啟用；`com.apple.talagent` 仍需保持停用。
 - **`failed lookup ... error = 3: No such process`**。對選用或被刻意停用的服務來說這是正常紀錄，不是啟用它們的理由。不要僅僅為了消除這條紀錄而啟用 `com.apple.talagent`。
 - **本映像上的診斷**：`ps`/`pgrep`/`pkill` 可能懸置；優先使用 `launchctl`、`sample <pid>` 和 `/usr/bin/log`。
+
+- **冷開機後時鐘停在 `2026-12-02` 無法同步（實測）**。`ArmDTPlatform` 在無硬體 RTC 讀回時以 `2026-12-02` 作為開機底值，連網後由 `timed` 透過 NTP 校回。若本機代理工具開啟了 **TUN + Fake-IP** 模式，需對 UDP 123 設定直連（`DST-PORT,123,DIRECT`）並在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 與 `time*.g.aaplimg.com`，否則 `timed` 會因 Fake-IP 逾時無法校時。
+- **「系統設定 → 使用者與群組」變更登入密碼報 `5103`（實測）**。由於缺少 Apple SEP，`SecureToken` 無法使用，屬於目前架構限制而非裝機損壞。
+- **已知預期現象（勿誤判為故障）**。冷開機 Wi-Fi 自動連線約需 90–100 秒；開機偶發一次 `locationd` 報告（系統自動重啟）與日誌中的 `MTLAssetUpgraderD` / `akd BAA failed` 皆屬已知背景雜訊，不影響日常使用。
 - **macOS 卡住或黑畫面**：長按電源鍵關機，再開機就會依原本的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次開機的核心日誌**：macOS 的驅動程式會把日誌寫到 iSC 分割區尾端的 512 KiB 環狀緩衝區。回到 Linux 後執行：
 

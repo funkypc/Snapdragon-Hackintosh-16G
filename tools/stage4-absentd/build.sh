@@ -9,12 +9,12 @@ BIN="$OUT/x1e-absentd"
 COMMON=(-Os -Wall -Wextra -Werror -fblocks)
 mkdir -p "$OUT"
 
-if [[ "$(uname -s)" == Darwin ]]; then
+if [[ "$(uname -s)" == "Darwin" ]]; then
   SDK="${MACOS_SDK:-$(xcrun --sdk macosx --show-sdk-path)}"
   [[ -d "$SDK" ]] || { echo "macOS SDK not found: $SDK" >&2; exit 1; }
-  xcrun clang -target arm64-apple-macos15.0 -isysroot "$SDK" "${COMMON[@]}" \
+  /usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" "${COMMON[@]}" \
     -framework CoreFoundation -o "$BIN" "$SRC"
-  codesign --force --sign - "$BIN"
+  codesign --force --sign - --timestamp=none "$BIN"
   codesign --verify --strict "$BIN"
 else
   SDK="${MACOS_SDK:-$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk}"

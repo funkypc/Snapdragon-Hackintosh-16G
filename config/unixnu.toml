@@ -23,6 +23,8 @@ enabled = true
 # Power profile: input/GPU boost floors are off for cooler/quieter desktop use.
 # For benchmarks, try x1e-input-boost=1 x1e-gpu-cboost=11 x1e-gpu-anim-opp=10 x1e-gpu-dcvs-swap-opp=6 on a separate entry.
 # k27-deny-exec redirects denied daemons to /usr/local/libexec/x1e-absentd; install the stand-in first (docs/<lang>/install.md step 4.2).
+# Experimental only, default off. x1e-gpu-raw=1 enables cross-ring dependency waits.
+# Under load these waits can time out and reject a submission. Use a separate test entry.
 # Full desktop: native Adreno Metal (needs NativeAdrenoMetalV2.bundle installed), 90 Hz, Wi-Fi, BT, audio, battery.
 [[entry]]
 id = "macos"

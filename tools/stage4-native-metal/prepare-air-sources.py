@@ -32,10 +32,149 @@ def cache_source(text):
     if (!x1e_air::digest({header}, 96, {payload}, {length}, {digest}))
         return NM_AIR_CACHE_ERR_IO;"""
         text = replace_once(text, original, revised)
+    text = replace_once(
+        text,
+        """NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+                                    const NmAirCacheKey *key,
+                                    const NmAirCompiledShader *shader) {
+    if (!cache_dir || !cache_dir[0] || !valid_hex_key(key) || !shader ||
+        !shader->ir3_bytes || shader->ir3_byte_count == 0) {
+        return NM_AIR_CACHE_ERR_INVALID;
+    }""",
+        """static NmAirCacheStatus encode_cache_blob(const NmAirCacheKey *key,
+                                          const NmAirCompiledShader *shader,
+                                          std::vector<uint8_t> &file_buf) {
+    if (!valid_hex_key(key) || !shader ||
+        !shader->ir3_bytes || shader->ir3_byte_count == 0) {
+        return NM_AIR_CACHE_ERR_INVALID;
+    }""",
+    )
+    text = replace_once(
+        text,
+        """    std::vector<uint8_t> file_buf;
+    file_buf.reserve(128 + payload.size());""",
+        """    file_buf.clear();
+    file_buf.reserve(128 + payload.size());""",
+    )
+    text = replace_once(
+        text,
+        """    // Header must be exactly 128 bytes
+    if (file_buf.size() != 128) return NM_AIR_CACHE_ERR_INVALID;
+    put_bytes(file_buf, payload.data(), payload.size());
+
+    const std::string sub = cache_subdir_path(cache_dir, *key);""",
+        """    // Header must be exactly 128 bytes
+    if (file_buf.size() != 128) return NM_AIR_CACHE_ERR_INVALID;
+    put_bytes(file_buf, payload.data(), payload.size());
+    return NM_AIR_CACHE_STORED;
+}
+
+NmAirCacheStatus nm_air_cache_encode_blob(const NmAirCacheKey *key,
+                                          const NmAirCompiledShader *shader,
+                                          uint8_t **out_bytes,
+                                          size_t *out_size) {
+    if (!out_bytes || !out_size) return NM_AIR_CACHE_ERR_INVALID;
+    *out_bytes = nullptr;
+    *out_size = 0;
+    std::vector<uint8_t> file_buf;
+    const NmAirCacheStatus st = encode_cache_blob(key, shader, file_buf);
+    if (st != NM_AIR_CACHE_STORED) return st;
+    auto *copy = static_cast<uint8_t *>(std::malloc(file_buf.size()));
+    if (!copy) return NM_AIR_CACHE_ERR_OOM;
+    std::memcpy(copy, file_buf.data(), file_buf.size());
+    *out_bytes = copy;
+    *out_size = file_buf.size();
+    return NM_AIR_CACHE_STORED;
+}
+
+NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+                                    const NmAirCacheKey *key,
+                                    const NmAirCompiledShader *shader) {
+    if (!cache_dir || !cache_dir[0]) {
+        return NM_AIR_CACHE_ERR_INVALID;
+    }
+    std::vector<uint8_t> file_buf;
+    const NmAirCacheStatus enc_st = encode_cache_blob(key, shader, file_buf);
+    if (enc_st != NM_AIR_CACHE_STORED) return enc_st;
+
+    const std::string sub = cache_subdir_path(cache_dir, *key);""",
+    )
+    text = replace_once(
+        text,
+        """    return NM_AIR_CACHE_HIT;
+}
+
+NmAirCacheStatus nm_air_cache_load(const char *cache_dir,""",
+        """    return NM_AIR_CACHE_HIT;
+}
+
+NmAirCacheStatus nm_air_cache_decode_blob(const uint8_t *blob,
+                                          size_t blob_size,
+                                          uint32_t chip_id,
+                                          const NmAirCacheKey *key,
+                                          NmAirCompiledShader *out_shader) {
+    if (!blob || blob_size < 128 || !valid_hex_key(key) || !out_shader) {
+        return NM_AIR_CACHE_ERR_INVALID;
+    }
+    std::memset(out_shader, 0, sizeof(*out_shader));
+    return decode_cache_blob(blob, blob_size, chip_id, key, out_shader);
+}
+
+NmAirCacheStatus nm_air_cache_load(const char *cache_dir,""",
+    )
     return text
 
 
+def cache_header_source(text):
+    anchor = """NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+                                    const NmAirCacheKey *key,
+                                    const NmAirCompiledShader *shader);"""
+    addition = """
+
+/* Serialize a compiled IR3 shader + reflection into a self-authenticating .nmir3 blob.
+ * On NM_AIR_CACHE_STORED, caller owns *out_bytes and frees it with free(). */
+NmAirCacheStatus nm_air_cache_encode_blob(const NmAirCacheKey *key,
+                                          const NmAirCompiledShader *shader,
+                                          uint8_t **out_bytes,
+                                          size_t *out_size);
+
+/* Decode and SHA-256-validate a serialized .nmir3 blob.
+ * On NM_AIR_CACHE_HIT, caller owns out_shader and frees it with nm_air_shader_free(). */
+NmAirCacheStatus nm_air_cache_decode_blob(const uint8_t *blob,
+                                          size_t blob_size,
+                                          uint32_t chip_id,
+                                          const NmAirCacheKey *key,
+                                          NmAirCompiledShader *out_shader);"""
+    return replace_once(text, anchor, anchor + addition)
+
+
+def dynamic_threadgroup_source(text):
+    # Keep the fixed stride for ordinary kernels. Only a scoped specialization
+    # supplies a layout, and AIR must account for its own static allocations.
+    member = "    std::vector<nir_load_const_instr *> dyn_tg_base_lcs_;"
+    text = replace_once(text, member, member + "\n    std::vector<uint32_t> dyn_tg_indices_;")
+    push = "                        dyn_tg_base_lcs_.push_back(base_lc);"
+    text = replace_once(text, push, push + "\n                        dyn_tg_indices_.push_back(arg.location_index);")
+    fallback = "        const uint64_t extra_bytes = (dyn_count - 1ULL) * 4096ULL;"
+    text = replace_once(text, fallback, """        if (auto *request = x1e_tg::current(); request && entry_.stage == AirStage::Compute) {
+            uint32_t offsets[x1e_tg::slots]{}, total = 0;
+            if (dyn_count > x1e_tg::slots || dyn_tg_indices_.size() != dyn_count ||
+                !x1e_tg::pack(request->layout, static_shared, dyn_tg_indices_.data(),
+                              static_cast<uint32_t>(dyn_count), offsets, total)) {
+                return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, "invalid dynamic threadgroup layout");
+            }
+            for (size_t i = 0; i < dyn_count; ++i)
+                dyn_tg_base_lcs_[i]->value[0].u32 = offsets[i];
+            b_.shader->info.shared_size = total;
+            request->applied = true;
+            return true;
+        }
+""" + fallback)
+    return '#include "../X1EThreadgroup.hpp"\n' + text
+
+
 def lowering_source(text):
+    text = dynamic_threadgroup_source(text)
     text = replace_once(text, "            AirArgMeta arg = raw_arg;", """            const bool dynamic = raw_arg.fc_pred_global_val_id != UINT32_MAX ||
                                  raw_arg.location_index_global_val_id != UINT32_MAX ||
                                  raw_arg.array_length_global_val_id != UINT32_MAX;
@@ -163,6 +302,11 @@ def prepare(source, output):
             text = replace_once(text, '#include "air_to_nir/mtlb_parser.hpp"',
                                 '#include "air_to_nir/mtlb_parser.hpp"\n#include "X1EAirDigest.hpp"')
         (output / name).write_text(text)
+    header_in = source.parent / "include" / "air_to_nir" / "air_cache_cabi.h"
+    if header_in.is_file():
+        header_out = output / "air_to_nir" / "air_cache_cabi.h"
+        header_out.parent.mkdir(parents=True, exist_ok=True)
+        header_out.write_text(cache_header_source(header_in.read_text()))
 
 
 if __name__ == "__main__":
