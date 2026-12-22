@@ -168,3 +168,35 @@ macOS 27.3 mounts exFAT through FSKit (`fskitd`/`UVFSService`/`com.apple.fskit.e
 `fsck_exfat -n` reports the volume OK; raw writes to an unmounted non-exFAT partition on the same disk succeed, so this is an FSKit/exFAT issue, not corruption or hardware. Writes are cached in memory only and disappear on reboot. `diskutil unmount` can then hang in `U`, and `ls /Volumes` / `diskutil info` block until reboot.
 
 Workarounds: do not use exFAT volumes for macOS writes or cross-OS handoff on this image; use APFS for macOS data and a network share or Linux/Windows for exFAT access. If DiskArbitration/FSKit wedges, `launchctl kickstart -k system/com.apple.filesystems.fskitd` can restore USB probing, but does not fix writes. Do not use `Shared` or an exFAT flash drive to carry the Linux reboot log; paste the output or use a non-exFAT share.
+
+### 8.3 Battery dim-before-sleep leaves black screen with cursor (`Display request 2 failed ... 1004`)
+
+On battery, macOS had `lessbright=1` (dim display before sleep). At `11:41:28` the panel dimmed to ~1% and at `11:41:30` a wake request arrived during that dim transition:
+
+```text
+WindowServer: [ Display:Power ] Broadcast: Will Wake
+powerd: Display request 2 failed with error code 1004 description: (null)   # kCGErrorCannotComplete
+```
+
+WindowServer still broadcast `Did Wake`, but brightness stayed at ~1% until the next full display-off/on, so the panel looked black with only the cursor visible. `XnuDisplay::do_power_state_change_gated()` was not called during that failed wake; full display off/on at `11:43:43 -> 11:44:21` succeeded.
+
+Applied workaround on the laptop (already configured):
+
+```bash
+sudo pmset -b lessbright 0      # skip dim-before-sleep on battery
+sudo pmset -b displaysleep 30   # or 0
+sysadminctl -screenLock off -password -
+```
+
+With `lessbright=0`, idle sleep goes directly to full display off/on, which works. A real fix would require porting the newer display power sequence (DPU pause/resume + eDP panel power) from `cockyleon/dev` and retesting; the `1004` failure itself is in WindowServer's dim-to-on control path.
+
+### 8.4 Open issue: cursor freeze/pinwheel during app switching
+
+Observed on 2026-12-22 ~12:40–12:42: cursor froze with a spinning wait cursor while Cmd-Tabbing between Kilo and Terminal. Evidence:
+
+- `WindowServer` repeatedly logs `[com.apple.coreanimation:Cursor] Cursor disabled: failed set_cursor_surface` (12:40:54, 12:41:12, 12:41:19, 12:41:26, 12:41:37, 12:41:43, 12:42:24).
+- `X1EGpuDcvsBusyPct=99` while thermal throttling briefly pinned the GPU to OPP 2 (390 MHz); CPU c0 also hit 94.8 C (`thr=2`) during the same period.
+- Afterward `ps`/`pgrep`/full process enumeration hung, while individual `ps -p` worked; `ps -p 157` (loginwindow) itself hangs, and `WindowServer` showed state `Us`. This is the same class of `proc_iterate` transition stall as the earlier process-enumeration bug, now with `loginwindow`/`WindowServer` involved.
+- `failed set_cursor_surface` is also reported on stock macOS 26/27 under WindowServer load or malformed Electron/menu-bar window-constraint traffic; no `_CGXPackagesSetWindowConstraints: Invalid window` spam was seen here. Kilo is an Electron app and was the focused app during the failures, so an app-triggered WindowServer/cursor-surface bug is plausible, but not proven.
+
+No fix applied yet. Next diagnostic step: capture `sample`/spindump of `WindowServer` and `loginwindow` with sudo while the freeze is active, and correlate with GPU OPP/thermal state and the focused app.
