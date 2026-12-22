@@ -142,4 +142,29 @@ Expected:
 
 ## 7. Handy local checks from the Mac (for reference)
 
-Already measured live on this 16 GB laptop with the earlier runtime tuning: CPU c0 dropped from ~96 C to ~69–80 C after disabling boost floors and setting the TSENS limit to 80 C; GPU frequency can drop to 390 MHz when idle/light. No new kernel has been deployed yet — the Mac currently runs the previous image; the commits above need the Linux build + ESP deployment to take effect.
+The power branch has been built and deployed from Ubuntu; live telemetry confirms `hw.memsize=16 GiB`, `x1e-cpufreq=4`, thermal limit 80, GPU DCVS 65/3/3, and slumber 0. The next kernel build must include the reboot fix in section 8.
+
+## 8. Known macOS 27.3 blockers found on this laptop (2026-12-22)
+
+### 8.1 Apple-menu Restart freezes — stackshot panic during shutdown
+
+The freeze happens after `WindowServer` exits, while launchd is in shutdown and takes a stall-report stackshot. The iSC ring captured:
+
+```text
+panic(cpu 4 caller ...): delta thread snapshot count mismatch while capturing snapshots for task ... expected 111, found 110 @kern_stackshot.c:5185
+```
+
+`kern_stackshot.c` counts delta threads, allocates arrays, then walks the task's thread list again. Threads can exit between the two passes, so the count changes; the `#if DEBUG || DEVELOPMENT` consistency check panics instead of finishing the stackshot. `0045-x1e-stackshot-tolerate-thread-churn.patch` zero-fills the reserved arrays, bounds every fill, and logs instead of panicking. It is added to `patches/xnu-x1e/series` after `0044`; rebuild and deploy the KC, then test Apple-menu Restart. The earlier `0020`/`0028`/`0029` reboot patches remain in place.
+
+### 8.2 exFAT via FSKit is effectively read-only and can wedge DiskArbitration
+
+macOS 27.3 mounts exFAT through FSKit (`fskitd`/`UVFSService`/`com.apple.fskit.exfat`). On this laptop, both the internal `Shared` partition (`disk0s8`) and an exFAT USB flash drive fail writes:
+
+- `IOStorageFamily disk0s8: device is not writeable.`
+- `lifs methodWriteMeta: write_meta failed with err 30` (`EROFS`)
+- `UVFSService EXFAT_EndBlockmap: offset + length > file's allocated size`
+- `fskitd lifs_endio_send_block_invoke: Got error 22`
+
+`fsck_exfat -n` reports the volume OK; raw writes to an unmounted non-exFAT partition on the same disk succeed, so this is an FSKit/exFAT issue, not corruption or hardware. Writes are cached in memory only and disappear on reboot. `diskutil unmount` can then hang in `U`, and `ls /Volumes` / `diskutil info` block until reboot.
+
+Workarounds: do not use exFAT volumes for macOS writes or cross-OS handoff on this image; use APFS for macOS data and a network share or Linux/Windows for exFAT access. If DiskArbitration/FSKit wedges, `launchctl kickstart -k system/com.apple.filesystems.fskitd` can restore USB probing, but does not fix writes. Do not use `Shared` or an exFAT flash drive to carry the Linux reboot log; paste the output or use a non-exFAT share.
