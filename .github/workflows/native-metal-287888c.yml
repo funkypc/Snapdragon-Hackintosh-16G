@@ -9,6 +9,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: tmp/nm-bundle-287888c
 
       - name: Install build dependencies
         env:
