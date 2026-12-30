@@ -7,9 +7,8 @@ Hardware values come from on-device Stage 0 measurements on Yoga Slim 7x:
   - 12x Oryon CPUs across 3 clusters (MPIDR Aff2 = 0..2), 19.2 MHz CNTVCT
   - GICv3: GICD 0x17000000 (64 KiB), GICR 0x17080000 (3 MiB), stride 0x40000
   - PSCI method: smc
-  - Contiguous ConventionalMemory window: 0x880000000 .. 0x1000000000 (30 GiB) on 32 GB;
-    16 GB: dram-size 0x380000000 (14 GiB span, top 0xC00000000). Override with
-    X1E_DRAM_BASE / X1E_DRAM_SIZE or --dram-base / --dram-size.
+  - Contiguous ConventionalMemory window: 0x880000000 .. 0x1000000000 (30 GiB) on the
+    default 32 GiB profile; 0x880000000 .. 0xC00000000 (14 GiB) on the 16 GiB profiles
 """
 import argparse
 import os
@@ -137,17 +136,90 @@ IDENTITIES = {
 }
 
 
+DEFAULT_SOC = "x1e80100-83ed"
+SOC_PROFILES = {
+    # Yoga Slim 7x 83ED 32 GiB (Snapdragon X Elite X1E-78-100): 12 cores in 4+4+4, 8P+4E, 30 GiB high DRAM.
+    "x1e80100-83ed": {
+        "mpidrs": (
+            0x00000, 0x00100, 0x00200, 0x00300,
+            0x10000, 0x10100, 0x10200, 0x10300,
+            0x20000, 0x20100, 0x20200, 0x20300,
+        ),
+        "dram_base": 0x880000000,
+        "dram_size": 0x780000000,
+        "ecore_count": 4,
+    },
+    # Yoga Slim 7x 83ED 16 GiB (Snapdragon X Elite X1E-78-100): same 12 cores in 4+4+4, 8P+4E,
+    # but 14 GiB high DRAM instead of 30 GiB.
+    "x1e-78-100-16g": {
+        "mpidrs": (
+            0x00000, 0x00100, 0x00200, 0x00300,
+            0x10000, 0x10100, 0x10200, 0x10300,
+            0x20000, 0x20100, 0x20200, 0x20300,
+        ),
+        "dram_base": 0x880000000,
+        "dram_size": 0x380000000,
+        "ecore_count": 4,
+    },
+    # Yoga Slim 7 14Q8X9 83ED 16 GiB (Snapdragon X Plus X1P-64-100): 10 online cores in 4+3+3
+    # (cpu7 / 0x10300 and cpu11 / 0x20300 fused off), 14 GiB high DRAM, 7P+3E.
+    "x1p-64-100-16g": {
+        "mpidrs": (
+            0x00000, 0x00100, 0x00200, 0x00300,
+            0x10000, 0x10100, 0x10200,
+            0x20000, 0x20100, 0x20200,
+        ),
+        "dram_base": 0x880000000,
+        "dram_size": 0x380000000,
+        "ecore_count": 3,
+    },
+}
+_DEFAULT_PROFILE = SOC_PROFILES[DEFAULT_SOC]
+# Guardrail: X1EWifi.cpp allocates its 32-bit coherent DMA pool from un-adopted < 4 GiB free runs.
+MIN_HIGH_DRAM_BASE = 0x100000000
+
+
+def parse_mpidrs(text: str) -> list[int]:
+    vals = [int(tok.strip(), 0) for tok in text.split(",") if tok.strip()]
+    if not vals:
+        raise ValueError("MPIDR list must not be empty")
+    if len(set(vals)) != len(vals):
+        raise ValueError(f"Duplicate MPIDR in list: {text}")
+    return vals
+
+
 def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, include_ramdisk: bool = True, include_addon: bool = False,
-              display_gamut: str = "", ecore_count: int = 4, identity: str = "Mac17,9", root_model: str = "",
-              dram_base: int = 0x880000000, dram_size: int = 0x780000000) -> bytes:
+              display_gamut: str = "", ecore_count: int = _DEFAULT_PROFILE["ecore_count"], identity: str = "Mac17,9", root_model: str = "",
+              dram_base: int = _DEFAULT_PROFILE["dram_base"], dram_size: int = _DEFAULT_PROFILE["dram_size"],
+              mpidrs=_DEFAULT_PROFILE["mpidrs"]) -> bytes:
     ident = IDENTITIES[identity]
     if not (1 <= window_gib <= 30) or (window_gib * 1024) % 2 != 0:
         raise ValueError("DarwinBoot window must be 1..30 GiB")
-    window_bytes = window_gib * 1024 * 1024 * 1024
-    if dram_base < 0 or dram_size <= 0 or dram_base % 0x200000 or dram_size % 0x200000:
-        raise ValueError("dram-base and dram-size must be 2 MiB-aligned with dram-size > 0")
-    if window_bytes > dram_size:
-        raise ValueError("DarwinBoot window exceeds dram-size; check X1E_DRAM_SIZE / --dram-size")
+    if dram_base < MIN_HIGH_DRAM_BASE:
+        raise ValueError(
+            f"dram-base ({dram_base:#x}) must be >= 4 GiB ({MIN_HIGH_DRAM_BASE:#x}) "
+            "to keep < 4 GiB RAM un-adopted for X1EWifi 32-bit DMA"
+        )
+    if dram_size <= 0 or (dram_size & 0x1fffff) != 0:
+        raise ValueError(f"dram-size ({dram_size:#x}) must be a positive multiple of 2 MiB")
+    window_bytes = window_gib << 30
+    if window_bytes > dram_size or dram_base + dram_size >= 1 << 64:
+        raise ValueError("DarwinBoot window must fit inside the high DRAM range")
+    mpidr_list = list(mpidrs)
+    # The first CPU is marked running. The governor maps only the 3 x 4 physical slots.
+    if not mpidr_list or mpidr_list[0] != 0:
+        raise ValueError("MPIDR list must start with the boot CPU (0)")
+    if any(mpidr not in _DEFAULT_PROFILE["mpidrs"] for mpidr in mpidr_list):
+        raise ValueError("MPIDR outside the three Oryon clusters")
+    if len(set(mpidr_list)) != len(mpidr_list):
+        raise ValueError("MPIDR list must not contain duplicates")
+    if not 0 <= ecore_count < len(mpidr_list):
+        raise ValueError("E-core count must leave at least one P-core")
+    if len(mpidr_list) >= 4 and ecore_count < 2:
+        raise ValueError(
+            f"ecore_count={ecore_count} is unsafe for {len(mpidr_list)} CPUs: "
+            "sched_amp requires >= 2 E-cores to prevent UTILITY/BG queue stalls"
+        )
 
     # Per-machine identity (serial / MLB / ECID / MACs) comes from config/machine.env, generated by
     # tools/gen-identity.py. Every install must use its own values; nothing is hard-coded here.
@@ -234,20 +306,15 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
         children=[adt_node("memory-map", properties=memmap_props), adt_node("manifest-properties"), asmb_node],
     )
 
-    mpidrs = [
-        0x00000, 0x00100, 0x00200, 0x00300,
-        0x10000, 0x10100, 0x10200, 0x10300,
-        0x20000, 0x20100, 0x20200, 0x20300,
-    ]
     cpu_children = []
     # XNU's AMP scheduler (sched_amp) routes QOS_CLASS_UTILITY and QOS_CLASS_BACKGROUND
     # exclusively to E-cores via sched_amp_qos_max_parallelism() -> ecore_set->cpu_set_count.
-    # If all 12 Oryon cores are marked 'P', ecore_set is NULL (ecount == 0), so workqueue
+    # If all Oryon cores are marked 'P', ecore_set is NULL (ecount == 0), so workqueue
     # sets wq_max_parallelism[UTILITY/BG] = 0 and no UTILITY/BACKGROUND dispatch blocks ever run
-    # (breaking System Information.app and other macOS services). Mark the last cluster
-    # (cpu8..cpu11 by default, matching 12-core M4 Pro 8P+4E) as 'E'.
-    pcore_count = max(1, len(mpidrs) - max(0, ecore_count))
-    for idx, mpidr in enumerate(mpidrs):
+    # (breaking System Information.app and other macOS services). Mark the trailing cores
+    # as 'E' (12-core 83ED default: cpu8..cpu11, 8P+4E; 10-core X1P-64-100 profile: 7P+3E).
+    pcore_count = len(mpidr_list) - ecore_count
+    for idx, mpidr in enumerate(mpidr_list):
         ctype = ord("P") if idx < pcore_count else ord("E")
         cpu_children.append(
             adt_node(
@@ -467,44 +534,44 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
 
 
 def main():
-    env = _load_machine_env()
-
-    def env_int(key: str, default: int) -> int:
-        text = env.get(key, "").strip()
-        if not text:
-            return default
-        try:
-            return int(text, 0)
-        except ValueError:
-            raise SystemExit(f"{key} in config/machine.env is not an integer: {text}")
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window-gib", type=int, default=4)
-    parser.add_argument("--dram-base", type=lambda s: int(s, 0), default=env_int("X1E_DRAM_BASE", 0x880000000),
-                        help="Physical DRAM base for /chosen/dram-base (default: X1E_DRAM_BASE or 0x880000000)")
-    parser.add_argument("--dram-size", type=lambda s: int(s, 0), default=env_int("X1E_DRAM_SIZE", 0x780000000),
-                        help="DRAM span above dram-base for /chosen/dram-size (16 GB: 0x380000000; default: X1E_DRAM_SIZE or 0x780000000)")
     parser.add_argument("--for-kc", action="store_true", help="Include boot-manifest-hash, TrustCache and RAMDisk placeholders")
     parser.add_argument("--no-ramdisk", action="store_true", help="Omit /chosen/memory-map/RAMDisk (required for real APFS libignition boot)")
     parser.add_argument("--addon", action="store_true", help="Add /chosen/memory-map/GpuAddon (needs <kernel>.gpuaddon on the ESP)")
     parser.add_argument("--lp-sip0", type=lambda s: int(s, 0), default=None)
-    parser.add_argument("--display-gamut", default="", help='/product artwork-display-gamut, e.g. "sRGB" (empty: omit)')
+    parser.add_argument("--display-gamut", default="", help='/product artwork-display-gamut, e.g. "sRGB" (empty: use the identity profile)')
     parser.add_argument("--identity", default="Mac17,9", choices=sorted(IDENTITIES), help="Model identity (default Mac17,9 = 14-inch M5 Pro)")
     parser.add_argument("--root-model", default="", help="Override root device-tree 'model' property (default: identity preset)")
-    parser.add_argument("--ecore-count", type=int, default=4, help="Number of trailing CPUs marked cluster-type 'E' for sched_amp (default 4 = 8P+4E)")
+    parser.add_argument("--soc", choices=sorted(SOC_PROFILES), default=DEFAULT_SOC,
+                        help="SoC/board profile: x1e80100-83ed (default: 12-core 32 GiB), "
+                             "x1e-78-100-16g (12-core 16 GiB) or x1p-64-100-16g (10-core 4+3+3 16 GiB)")
+    parser.add_argument("--ecore-count", type=int, default=None,
+                        help="Number of trailing CPUs marked cluster-type 'E' for sched_amp (default: profile value)")
+    parser.add_argument("--dram-base", type=lambda s: int(s, 0), default=None,
+                        help="High DRAM physical base (>= 4 GiB, keeps <4 GiB un-adopted for X1EWifi 32-bit DMA)")
+    parser.add_argument("--dram-size", type=lambda s: int(s, 0), default=None,
+                        help="High DRAM physical span in bytes (2 MiB aligned)")
+    parser.add_argument("--mpidrs", type=parse_mpidrs, default=None,
+                        help="Comma-separated hex MPIDR reg values for online CPUs")
     parser.add_argument(
         "--output",
         type=Path,
         default=Path(__file__).resolve().parents[2] / "build/efi/kernel-x1e.macho.adt",
     )
     args = parser.parse_args()
+    prof = SOC_PROFILES[args.soc]
+    ecore_count = prof["ecore_count"] if args.ecore_count is None else args.ecore_count
+    dram_base = prof["dram_base"] if args.dram_base is None else args.dram_base
+    dram_size = prof["dram_size"] if args.dram_size is None else args.dram_size
+    mpidrs = prof["mpidrs"] if args.mpidrs is None else args.mpidrs
     lp_sip0 = args.lp_sip0 if args.lp_sip0 is not None else (0x2 if args.for_kc else 0x0)
     adt_bytes = build_adt(args.window_gib, for_kc=args.for_kc, lp_sip0=lp_sip0, include_ramdisk=not args.no_ramdisk, include_addon=args.addon,
-                          display_gamut=args.display_gamut, ecore_count=args.ecore_count, identity=args.identity, root_model=args.root_model,
-                          dram_base=args.dram_base, dram_size=args.dram_size)
+                          display_gamut=args.display_gamut, ecore_count=ecore_count, identity=args.identity, root_model=args.root_model,
+                          dram_base=dram_base, dram_size=dram_size, mpidrs=mpidrs)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(adt_bytes)
-    print(f"Built ADT: {args.output} ({len(adt_bytes)} bytes, window={args.window_gib} GiB, for_kc={args.for_kc}, lp_sip0={lp_sip0:#x}, ecores={args.ecore_count}, identity={args.identity}, dram={args.dram_base:#x}+{args.dram_size:#x})")
+    print(f"Built ADT: {args.output} ({len(adt_bytes)} bytes, soc={args.soc}, cpus={len(mpidrs)}, dram={dram_base:#x}+{dram_size:#x}, window={args.window_gib} GiB, for_kc={args.for_kc}, lp_sip0={lp_sip0:#x}, ecores={ecore_count}, identity={args.identity})")
 
 
 if __name__ == "__main__":

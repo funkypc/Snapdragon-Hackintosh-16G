@@ -7,10 +7,8 @@ jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 90
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install build dependencies
         env:
@@ -20,13 +18,47 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --default-toolchain nightly --profile minimal --component rust-src
 
-      - name: Build NativeAdrenoMetalV2.bundle
+      - name: Stage sources for upstream build scripts
         run: |
-          tools/stage4-native-metal/build-bundle-on-ci.sh
+          WORK="$HOME/x1e-native-metal"
+          mkdir -p "$WORK/patches"
+          cp -a tools/stage4-native-metal/patches/. "$WORK/patches/"
+          cp -a tools/stage4-native-metal/rust-pac-rewrite.py \
+                tools/stage4-native-metal/prepare-air-sources.py \
+                tools/stage4-native-metal/prepare-pm4-sources.py \
+                tools/stage4-native-metal/prepare-frontend.py \
+                tools/stage4-native-metal/X1EAirDigest.hpp \
+                tools/stage4-native-metal/X1EMetalPackCache.hpp \
+                tools/stage4-native-metal/X1EAirCompilerPool.hpp \
+                tools/stage4-native-metal/X1ENpuOffload.hpp \
+                tools/stage4-native-metal/X1EMpsGraphNpuCompiler.hpp \
+                tools/stage4-native-metal/X1EMpsGraphNpuProfile.hpp \
+                tools/stage4-native-metal/X1ESurfaceFence.hpp \
+                tools/stage4-native-metal/X1EThreadgroup.hpp \
+                tools/stage4-native-metal/X1EMipWrite.hpp \
+                tools/stage4-native-metal/X1EFreeWakeup.hpp \
+                tools/stage4-native-metal/LICENSE.NativeMetal \
+                "$WORK/"
 
-      - name: Upload NativeAdrenoMetalV2.bundle
-        uses: actions/upload-artifact@v4
+      - name: Prepare NativeMetal and Mesa
+        run: |
+          awk '/<<.REMOTE_EOF./{f=1;next} /^REMOTE_EOF$/{f=0} f' \
+            tools/stage4-native-metal/prepare-sources-on-mac.sh > "$RUNNER_TEMP/prepare-native-metal.sh"
+          WORK_DIR=x1e-native-metal FORCE= bash "$RUNNER_TEMP/prepare-native-metal.sh"
+
+      - name: Build bundle
+        run: |
+          awk '/<<.REMOTE_EOF./{f=1;next} /^REMOTE_EOF$/{f=0} f' \
+            tools/stage4-native-metal/build-bundle-on-mac.sh > "$RUNNER_TEMP/build-native-metal.sh"
+          X1E_PHOTOS_XR=0 X1E_PHOTOS_XR_TRACE=0 SKIP_RUST=0 RUST_OPT_LEVEL=3 \
+            bash "$RUNNER_TEMP/build-native-metal.sh"
+          mkdir -p build/stage4-native-metal
+          tar -C "$HOME/x1e-native-metal/build-bundle" \
+            -czf build/stage4-native-metal/NativeAdrenoMetalV2-bundle.tar.gz \
+            NativeAdrenoMetalV2.bundle
+
+      - uses: actions/upload-artifact@v4
         with:
           name: NativeAdrenoMetalV2-bundle
-          path: build/stage4-native-metal/NativeAdrenoMetalV2.bundle
+          path: build/stage4-native-metal/NativeAdrenoMetalV2-bundle.tar.gz
           if-no-files-found: error

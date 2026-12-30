@@ -173,7 +173,57 @@ def dynamic_threadgroup_source(text):
     return '#include "../X1EThreadgroup.hpp"\n' + text
 
 
+def compute_mip_writes(text):
+    # A740 typed image stores target the descriptor's base level. Dynamic and
+    # non-zero LOD stores need one reflected table per direct compute texture.
+    text = '#include "../X1EMipWrite.hpp"\n' + text
+    member = "    bool uses_buffer_va_table_ = false;"
+    text = replace_once(text, member, member + """
+    x1e_mip::Layout mipWrites_{};
+    uint8_t mipOrder_[x1e_mip::textures]{};""")
+    anchor = "        out.status = NM_AIR_OK;\n        out.nir = b_.shader;\n        out.meta = std::move(meta_);\n        return out;\n    }\n\nprivate:"
+    text = replace_once(text, anchor, """        for (uint32_t i = 0; i < mipWrites_.count; ++i) {
+            NmAirBinding mb{};
+            mb.kind = x1e_mip::binding;
+            mb.access = NM_AIR_ACCESS_WRITE;
+            mb.metal_index = mipOrder_[i];
+            mb.desc_set = stage_desc_set();
+            mb.desc_slot = mipWrites_.base[mb.metal_index];
+            mb.buffer_size = x1e_mip::levels;
+            std::snprintf(mb.name, sizeof(mb.name), "%s", "__nm_tex_mip_table");
+            meta_.bindings.push_back(mb);
+        }
+
+""" + anchor)
+    return replace_once(text, "                nir_def *h = make_tex_bindless_handle(tex_ptr);", """
+                nir_def *h;
+                uint64_t level = 0;
+                if (entry_.stage == AirStage::Compute && tex_ptr.kind == PtrKind::Texture &&
+                    tex_ptr.desc_slot == 32u + tex_ptr.metal_index &&
+                    !(eval_const_u64(lod, level) && level == 0)) {
+                    const uint32_t t = tex_ptr.metal_index;
+                    if (t >= x1e_mip::textures) {
+                        return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "invalid compute mip texture index");
+                    }
+                    if (!mipWrites_.base[t]) {
+                        const uint32_t i = mipWrites_.count;
+                        if (!mipWrites_.append(t, x1e_mip::slot(i), x1e_mip::levels)) {
+                            return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "invalid compute mip layout");
+                        }
+                        mipOrder_[i] = static_cast<uint8_t>(t);
+                    }
+                    meta_.uses_bindless = true;
+                    nir_def *mip = nir_umin(&b_, as_u32(lod), nir_imm_int(&b_, x1e_mip::levels - 1));
+                    h = make_bindless_handle_dynamic(stage_desc_set(), nir_iadd_imm(&b_, mip, mipWrites_.base[t]));
+                    lod = nir_imm_int(&b_, 0);
+                } else {
+                    h = make_tex_bindless_handle(tex_ptr);
+                }""")
+
+
+
 def lowering_source(text):
+    text = compute_mip_writes(text)
     text = dynamic_threadgroup_source(text)
     text = replace_once(text, "            AirArgMeta arg = raw_arg;", """            const bool dynamic = raw_arg.fc_pred_global_val_id != UINT32_MAX ||
                                  raw_arg.location_index_global_val_id != UINT32_MAX ||
@@ -205,6 +255,8 @@ def lowering_source(text):
 
 
 def cabi_source(text):
+    text = replace_once(text, "v59-x1e-ro-tex-unroll4-t2-fp32div+mesa-",
+                        "v59-x1e-ro-tex-unroll4-t2-fp32div-mipw+mesa-")
     anchor = """    nm::air::AirModule mod;
     if (!nm::air::parse_air_bitcode(bc_ptr, bc_size, mod, err)) {"""
     replacement = """    struct X1EFcCache {
@@ -289,6 +341,71 @@ def cabi_source(text):
     return includes + replace_once(text, tail_anchor, tail_replacement)
 
 
+def bitcode_reader_source(text):
+    fn_anchor = "    bool parse_module_block(unsigned abbrev_w, size_t end_pos, std::string &err) {"
+    sw_anchor = """                    case BLK_FUNCTION:
+                        return parse_function_block(saw, sub_end, e);
+                    default:
+                        // PARAMATTR, PARAMATTR_GROUP, VALUE_SYMTAB, METADATA_ATTACHMENT, USELIST
+                        return true;"""
+    vst_helper = """    bool parse_value_symtab_block(unsigned abbrev_w, size_t end_pos, std::string &err) {
+        return walk_block(
+            BLK_VALUE_SYMTAB, abbrev_w, end_pos,
+            [&](uint32_t, unsigned, size_t, std::string &) { return true; },
+            [&](const Record &rec, std::string &) {
+                // LLVM Bitcode v1 module VALUE_SYMTAB (LLVMBitCodes.h):
+                //   VST_CODE_ENTRY   (1): [valueid, namechar x N] or blob
+                //   VST_CODE_FNENTRY (3): [valueid, offset, namechar x N] or blob
+                size_t name_start = 0;
+                if (rec.code == 1) {
+                    if (rec.vals.empty()) return true;
+                    name_start = 1;
+                } else if (rec.code == 3) {
+                    if (rec.vals.size() < 2) return true;
+                    name_start = 2;
+                } else {
+                    return true;
+                }
+                const uint64_t vid = rec.vals[0];
+                if (vid >= mod_.values.size()) return true;
+                std::string name;
+                if (rec.blob_ptr && rec.blob_len > 0) {
+                    name.assign(reinterpret_cast<const char *>(rec.blob_ptr), rec.blob_len);
+                } else if (rec.vals.size() > name_start) {
+                    name.reserve(rec.vals.size() - name_start);
+                    for (size_t i = name_start; i < rec.vals.size(); ++i) {
+                        name.push_back(static_cast<char>(rec.vals[i] & 0xFFu));
+                    }
+                }
+                if (name.empty()) return true;
+                const AirValueRef &ref = mod_.values[static_cast<size_t>(vid)];
+                if (ref.kind == ValueKind::Function && ref.index < mod_.functions.size()) {
+                    if (mod_.functions[ref.index].name.empty()) {
+                        mod_.functions[ref.index].name = std::move(name);
+                    }
+                } else if (ref.kind == ValueKind::GlobalVar && ref.index < mod_.globals.size()) {
+                    if (mod_.globals[ref.index].name.empty()) {
+                        mod_.globals[ref.index].name = std::move(name);
+                    }
+                }
+                return true;
+            },
+            err);
+    }
+
+"""
+    sw_repl = """                    case BLK_FUNCTION:
+                        return parse_function_block(saw, sub_end, e);
+                    case BLK_VALUE_SYMTAB:
+                        return parse_value_symtab_block(saw, sub_end, e);
+                    default:
+                        // PARAMATTR, PARAMATTR_GROUP, METADATA_ATTACHMENT, USELIST
+                        return true;"""
+    text = replace_once(text, fn_anchor, vst_helper + fn_anchor)
+    text = replace_once(text, sw_anchor, sw_repl)
+    return text
+
+
 def prepare(source, output):
     if source.resolve() == output.resolve():
         raise ValueError("请使用独立输出目录")
@@ -296,9 +413,10 @@ def prepare(source, output):
     for name, transform in (("air_to_nir.cpp", lowering_source),
                             ("air_to_nir_cabi.cpp", cabi_source),
                             ("air_cache.cpp", cache_source),
-                            ("mtlb_parser.cpp", parser_source)):
+                            ("mtlb_parser.cpp", parser_source),
+                            ("bitcode_reader.cpp", bitcode_reader_source)):
         text = transform((source / name).read_text())
-        if name != "air_to_nir.cpp":
+        if name not in ("air_to_nir.cpp", "bitcode_reader.cpp"):
             text = replace_once(text, '#include "air_to_nir/mtlb_parser.hpp"',
                                 '#include "air_to_nir/mtlb_parser.hpp"\n#include "X1EAirDigest.hpp"')
         (output / name).write_text(text)

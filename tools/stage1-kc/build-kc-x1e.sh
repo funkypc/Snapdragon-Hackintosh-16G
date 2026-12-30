@@ -1026,6 +1026,8 @@ if os.environ.get("X1E_USB4_U1") == "1":
         usb4_flags.append("-DX1E_USB4_COLD_CHECK=1")
     if os.environ.get("X1E_USB4_R1") == "1":
         usb4_flags.append("-DX1E_USB4_R1=1")
+        if os.environ.get("X1E_USB4_LAB") == "1":
+            usb4_flags.append("-DX1E_USB4_LAB=1")
         if not port2_observer:
             usb4_flags.append(f"-I{net_inc}")
         usb4_rpmh_obj = usb4_out / "QcomRpmh.o"
@@ -1062,13 +1064,34 @@ if os.environ.get("X1E_USB4_U1") == "1":
     }
     if os.environ.get("X1E_USB4_R1") == "1" and not port2_observer:
         usb4_libs["com.apple.iokit.IONetworkingFamily"] = "1.0.0b1"
-        usb4_manifest["vtable"] = [{
-            "class": "X1EUsb4Net",
-            "base": "IOEthernetController",
-            "base_kext": "com.apple.iokit.IONetworkingFamily",
-            "slots": 400,
-            "ignore_slots": [16]
-        }]
+        usb4_libs["com.apple.iokit.IOStorageFamily"] = "1.0.0"
+        # 雷电盒先以 USB 存储枚举时占住接口，等 USB4 接管（X1EUsb4UsbHold.h）
+        usb4_manifest["personalities"]["X1EUsb4UsbHoldASM246x"] = {
+            "CFBundleIdentifier": "com.x1e.driver.Usb4",
+            "IOClass": "X1EUsb4UsbHold",
+            "IOProviderClass": "IOUSBHostInterface",
+            "idVendor": 0x174C,
+            "idProduct": 0x2463,
+            "bInterfaceNumber": 0,
+            "bConfigurationValue": 1,
+            "IOProbeScore": 100000,
+        }
+        usb4_manifest["vtable"] = [
+            {
+                "class": "X1EUsb4Net",
+                "base": "IOEthernetController",
+                "base_kext": "com.apple.iokit.IONetworkingFamily",
+                "slots": 400,
+                "ignore_slots": [16]
+            },
+            {
+                "class": "X1EUsb4NvmeBlock",
+                "base": "IOBlockStorageDevice",
+                "base_kext": "com.apple.iokit.IOStorageFamily",
+                "slots": 150,
+                "ignore_slots": [16]
+            }
+        ]
     (usb4_out / "X1EUsb4.json").write_text(json.dumps(usb4_manifest, indent=2) + "\n")
 
 PY
@@ -1114,6 +1137,11 @@ ls -lh "$KC_OUT"
 # Stage 5 W4: WCN7850 firmware travels as the DarwinBoot addon (<kernel>.gpuaddon + /chosen/memory-map/GpuAddon).
 # The .gpuaddon must be deployed next to the KC whenever the ADT has the placeholder (WIFI_ADDON=0 builds neither).
 ADT_ADDON=()
+ADT_SOC=()
+# Opt-in SoC/board profile for the ADT (default x1e80100-83ed = 12-core 32 GiB); e.g. X1E_SOC=x1e-78-100-16g or x1p-64-100-16g.
+if [[ -n "${X1E_SOC:-}" ]]; then
+  ADT_SOC=(--soc "$X1E_SOC")
+fi
 rm -f "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
 if [ "${WIFI_ADDON:-1}" = "1" ]; then
   # W5: wpa_supplicant + launchd job + install script ride in the addon (served by X1EWifi as sysctl debug.x1e_wifi_*)
@@ -1121,7 +1149,11 @@ if [ "${WIFI_ADDON:-1}" = "1" ]; then
   python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" "${USB4_ADDON[@]}" "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
   ADT_ADDON=(--addon)
 fi
-python3 "$ROOT/tools/stage1-kernel/build_x1e_adt.py" --for-kc --no-ramdisk --window-gib 8 --lp-sip0 0x802 --identity "${X1E_ADT_IDENTITY:-Mac17,11}" "${ADT_ADDON[@]}" --output "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.adt"
+# X1E_ADT_GAMUT=sRGB is a workaround for systems where WindowServer asks for a 10-bit two-plane (b3a8)
+# framebuffer and aborts in a loop. Unset or empty keeps the gamut of the identity profile (Rec2020 on 27.3).
+ADT_GAMUT=()
+[ -z "${X1E_ADT_GAMUT:-}" ] || ADT_GAMUT=(--display-gamut "$X1E_ADT_GAMUT")
+python3 "$ROOT/tools/stage1-kernel/build_x1e_adt.py" --for-kc --no-ramdisk --window-gib 8 --lp-sip0 0x802 --identity "${X1E_ADT_IDENTITY:-Mac17,11}" "${ADT_SOC[@]}" "${ADT_GAMUT[@]}" "${ADT_ADDON[@]}" --output "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.adt"
 llvm-nm -n --defined-only "$KC_KERNEL" > "$WORK/kc-x1e${KCONF_SUFFIX}.nm"
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   verify_args=(--apple-kc "$KC27_BIN")
