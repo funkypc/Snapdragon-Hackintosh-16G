@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: tmp/nm-bundle-287888c
+          ref: refs/tags/nm-bundle-source-287888c
 
       - name: Install build dependencies
         env:
