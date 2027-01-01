@@ -1,0 +1,98 @@
+From: Snapdragon-Hackintosh contributors
+Subject: [PATCH] x1e: tolerate thread churn during stackshot capture
+
+During shutdown launchd's stall report takes a stackshot while threads
+are exiting.  The count pass and fill pass can disagree (observed on the
+16 GB laptop: expected 111, found 110 for one task), and the
+DEVELOPMENT-only consistency panic in kern_stackshot.c panics the kernel
+instead of rebooting.  Zero-fill the reserved arrays, bound each fill,
+and log instead of panicking.
+
+---
+ osfmk/kern/kern_stackshot.c | 35 +++++++++++++++++++++++++----------
+ 1 file changed, 25 insertions(+), 10 deletions(-)
+
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -5040,6 +5040,7 @@
+ 			    sizeof(struct thread_delta_snapshot_v3),
+ 			    num_delta_thread_snapshots, &out_addr));
+ 			delta_snapshots = (struct thread_delta_snapshot_v3 *)out_addr;
++			bzero(delta_snapshots, sizeof(*delta_snapshots) * (size_t)num_delta_thread_snapshots);
+ 		}
+ 
+ 
+@@ -5089,7 +5090,11 @@
+ 				    STACKSHOT_KCCONTAINER_THREAD, thread_uniqueid));
+ 				break;
+ 			case tc_delta_snapshot:
+-				kcd_exit_on_error(kcdata_record_thread_delta_snapshot(&delta_snapshots[current_delta_snapshot_index++], thread, thread_on_core));
++				/* Threads can exit between the count pass and this fill pass. */
++				if (current_delta_snapshot_index < num_delta_thread_snapshots) {
++					kcd_exit_on_error(kcdata_record_thread_delta_snapshot(
++					    &delta_snapshots[current_delta_snapshot_index++], thread, thread_on_core));
++				}
+ 				break;
+ 			}
+ 
+@@ -5129,6 +5134,7 @@
+ 				kcd_exit_on_error(kcdata_get_memory_addr_for_array(stackshot_kcdata_p, STACKSHOT_KCTYPE_THREAD_WAITINFO,
+ 				    sizeof(thread_waitinfo_v2_t), num_waitinfo_threads, &out_addr));
+ 				thread_waitinfo = (thread_waitinfo_v2_t *)out_addr;
++				bzero(thread_waitinfo, sizeof(*thread_waitinfo) * (size_t)num_waitinfo_threads);
+ 			}
+ 
+ 			if (num_turnstileinfo_threads > 0) {
+@@ -5136,6 +5142,7 @@
+ 				kcd_exit_on_error(kcdata_get_memory_addr_for_array(stackshot_kcdata_p, STACKSHOT_KCTYPE_THREAD_TURNSTILEINFO,
+ 				    sizeof(thread_turnstileinfo_v2_t), num_turnstileinfo_threads, &out_addr));
+ 				thread_turnstileinfo = (thread_turnstileinfo_v2_t *)out_addr;
++				bzero(thread_turnstileinfo, sizeof(*thread_turnstileinfo) * (size_t)num_turnstileinfo_threads);
+ 			}
+ 
+ 			stackshot_plh_resetgen();  // so we know which portlabel_ids are referenced
+@@ -5160,13 +5167,15 @@
+ 
+ 			/* If we want owner info, we should capture it regardless of its classification */
+ 			if (save_owner_info) {
+-				if (stackshot_thread_has_valid_waitinfo(thread)) {
++				if (stackshot_thread_has_valid_waitinfo(thread) &&
++				    current_waitinfo_index < num_waitinfo_threads) {
+ 					stackshot_thread_wait_owner_info(
+ 						thread,
+ 						&thread_waitinfo[current_waitinfo_index++]);
+ 				}
+ 
+-				if (stackshot_thread_has_valid_turnstileinfo(thread)) {
++				if (stackshot_thread_has_valid_turnstileinfo(thread) &&
++				    current_turnstileinfo_index < num_turnstileinfo_threads) {
+ 					stackshot_thread_turnstileinfo(
+ 						thread,
+ 						&thread_turnstileinfo[current_turnstileinfo_index++]);
+@@ -5180,13 +5189,19 @@
+ #endif /* STACKSHOT_COLLECTS_LATENCY_INFO */
+ 
+ #if DEBUG || DEVELOPMENT
+-		if (current_delta_snapshot_index != num_delta_thread_snapshots) {
+-			panic("delta thread snapshot count mismatch while capturing snapshots for task %p. expected %d, found %d", task,
+-			    num_delta_thread_snapshots, current_delta_snapshot_index);
+-		}
+-		if (current_waitinfo_index != num_waitinfo_threads) {
+-			panic("thread wait info count mismatch while capturing snapshots for task %p. expected %d, found %d", task,
+-			    num_waitinfo_threads, current_waitinfo_index);
++		/*
++		 * Threads can be added or removed while a task is snapshotted (for
++		 * example by launchd's shutdown stall report).  The arrays above are
++		 * zero-filled and bounded, so tolerate a count change instead of
++		 * panicking the machine during shutdown.
++		 */
++		if (current_delta_snapshot_index != num_delta_thread_snapshots ||
++		    current_waitinfo_index != num_waitinfo_threads ||
++		    current_turnstileinfo_index != num_turnstileinfo_threads) {
++			printf("stackshot: task %p thread count changed during capture (delta %d/%d waitinfo %d/%d turnstile %d/%d)\n",
++			    task, current_delta_snapshot_index, num_delta_thread_snapshots,
++			    current_waitinfo_index, num_waitinfo_threads,
++			    current_turnstileinfo_index, num_turnstileinfo_threads);
+ 		}
+ #endif
+ 
