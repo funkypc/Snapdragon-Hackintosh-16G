@@ -27,7 +27,7 @@ The baseline is macOS-DroidVM's k27 tree (xnu-12377, commit `2681bf7`); patches 
 | CPU bring-up and SMP | 0001 (16 CPUs, 3 clusters via Aff2), 0008, 0031 (cache geometry), 0032 (SSBS) |
 | Console and diagnostics | 0003, 0004, 0011–0014, 0018, 0019 (NVMe log ring) |
 | Memory | 0005, 0027 (16K user VA alignment), 0035 (memory outside DRAM, 48-bit page tables) |
-| macOS 27 compatibility | 0015, 0016, 0017, 0022, 0030, 0036, 0039, 0040 (ANE), 0041 (26C60), 0042 (VOLFS), 0043 (no-assert), 0044 (mockfs=24) |
+| macOS 27 compatibility | 0015, 0016, 0017, 0022, 0030, 0036, 0039, 0040 (ANE), 0041 (26C60), 0042 (VOLFS), 0043 (no-assert), 0044 (mockfs=24), 0047 (a bad user pointer no longer panics the kernel) |
 | Power | 0002, 0020 (reset trace), 0028, 0029 (boot-hang watchdog), 0038 (S2Idle) |
 | Performance | 0024 (UI-critical thread groups), 0025 (hot-path caching and idle), 0033, 0037 |
 
@@ -42,9 +42,9 @@ All of them are clean-room: Linux and Windows drivers and ACPI tables are used o
 | `native-gpu/` | X1EAdreno* | Adreno X1-85: GMU, CP ring, page tables, preemption, DCVS, slumber, UBWC scanout |
 | `native-input/` | X1EI2CHID | GENI I²C + HID: keyboard, precision trackpad, Goodix touchscreen (based on Snapintosh SnapI2CHID, MIT) |
 | `native-usb/` | X1EUsbXhci | DWC3 xHCI |
-| `native-wifi/` | X1EWifi | WCN7850 Wi-Fi (GPL Ath12k built as a separate component), Apple80211 interface, AWDL (AirDrop) |
+| `native-wifi/` | X1EWifi | WCN7850 Wi-Fi (GPL Ath12k built as a separate component), Apple80211 interface, AWDL (AirDrop) When a saved access point changes channels, the first short multi-network scan while disconnected also checks permitted non-DFS channels 36–48 and 149–165. This skips AWDL coexistence and preserves the requested frequencies and macOS network preference. |
 | `native-bt/` | X1EBluetooth | GENI UART + QCA Bluetooth, `/dev/cu.BLTH`, H4 |
-| `native-audio/` | X1EAudio | ADSP AudioReach, SoundWire, and the matching CoreAudio HAL plugin |
+| `native-audio/` | X1EAudio | ADSP AudioReach, SoundWire v2.0 quad-speaker routing (4× WSA8845 bound by `unique_id`, with `debug.x1e_audio_chmask`/`debug.x1e_audio_regs` diagnostics), and the matching CoreAudio HAL plugin |
 | `native-video/` | X1EVpu33 | Iris VPU 3.3 hardware encode/decode + VideoToolbox daemon |
 | `native-camera/` | X1ECamera | OV02C10 / CAMSS → `tools/stage5-camera/` (ISP, CMIO) |
 | `native-cdsp/` | X1ECdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1e-npud`, `x1e-aned`) |
@@ -62,6 +62,15 @@ The GPU userland is the Metal plugin `NativeAdrenoMetalV2.bundle`, built on UniX
 - **Networking.** XDomain discovers the peer and its network service. ThunderboltIP negotiates end-to-end flow control and uses a default transmit payload of 2032 bytes per fragment.
 
 **Tested scope.** The Yoga Slim 7x drove a directly connected BOE display and a USB4 NVMe enclosure on separate ports. USB4 display tunnels, USB3 tunnels, docks combining USB3 with two-lane DP, and DSC remain unsupported. 3840×2400 at 120 Hz runs uncompressed over four HBR3 lanes at 6 bits per channel. [Setup](install.md#usb4) · [Measurements](benchmarks.md#dec23)
+
+### Speakers
+
+Four WSA8845 amplifiers on two SoundWire buses drive the speakers. An amplifier that has seen a bad clock or too low a voltage latches the fault and stays silent until it is reset, although the audio stream goes on.
+
+- **Starting.** The amplifiers are switched on only after the DSP has confirmed the first audio buffers, so that their clock is running.
+- **Recovery.** While playing, the driver checks all four every 2 s. Two bad readings in a row, or a failed start, make it reset the amplifiers and start playback again, up to three times. After 30 s without a fault, or with the next playback, the count starts over. `debug.x1e_audio_status` reports `paReset`, `paCheck` and `paLost`.
+- **Supply.** The undervoltage, current and boost thresholds depend on the number of battery cells that the amplifier reports. The driver reads it at start and writes the matching values. Volume and overcurrent protection are unchanged.
+- **Undervoltage threshold.** On the 83ED the amplifiers report three cells, but the battery has two in series. The usual threshold then works out at about 6.9 V, and the battery drops below that under CPU load. The driver uses a lower setting, about 5.4 V. Both voltages are calculated from the measured step size. [Measurements](benchmarks.md#dec26-speakers)
 
 ## Safety design
 

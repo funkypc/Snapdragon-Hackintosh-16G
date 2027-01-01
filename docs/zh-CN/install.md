@@ -42,7 +42,7 @@
 - Yoga 上保留 **Windows 11**，另装一个 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 都可以），用 Limine、systemd-boot 或 GRUB 引导。之后所有命令都在这个 Linux 里执行。如果不想在 Yoga 本机划出第三个 Linux 分区，也可以仅保留 Windows 11 + macOS，在另一台 Linux / WSL2 主机上完成编译，再通过 Ubuntu Live U 盘部署到 ESP。
 - Linux 软件包：`git`、`clang`、`lld`、`llvm`、`python3`、`make`、`patch`、`gptfdisk`（提供 `sgdisk`）、`efibootmgr`、`rsync`，以及 `uuid` 开发头文件。
 - `/lib/firmware` 中需要有本机固件（项目只在本地读取，不会分发）：
-  - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，来自 linux-firmware）
+  - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，来自 linux-firmware。只有 `.zst` 压缩版也可以，构建时用 `zstd` 解压；缺少任何一个 GPU 固件，构建会报错停下）
   - `qcom/x1e80100/LENOVO/83ED/`（GPU ZAP、ADSP、CDSP 等，来自发行版的 X1E 支持包，或从 Windows 驱动中提取）
   - `ath12k/WCN7850/hw2.0/` 和 `qca/`（Wi-Fi / 蓝牙，来自 linux-firmware）
 - macOS **27.3（26C60）** UniversalMac IPSW。本项目实测基线为 **26C60**（[Issue #11](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/11) 已反馈 `ipsw.me` 当前 `27.3` 默认返回 `26C62`）。若使用 `26C62` 等其他小版本：务必使用同一版本 IPSW 配套生成 `trustcache`（设置 `X1E_MACOS_BUILD=custom`）并核对 `vma2` 内核缓存与符号，不要与 `26C60` 产物混用。可用 [blacktop/ipsw](https://github.com/blacktop/ipsw) 查询最新下载地址：
@@ -226,6 +226,7 @@ tools/stage1-kc/build-kc-x1e.sh
 - `build-kc-x1e.sh` 会自动把 Apple 开源的 [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) 头文件克隆到 `build/`（APSL；已有副本可用 `IONETWORKING_DIR` 指定）。
 - **X1E-78-100 / 16 GB 机型（可选配置）**：默认 ADT 按 12 核 X1E-78-100（4+4+4）和 32 GiB DRAM 生成。若是同款 12 核 X1E-78-100 搭配 16 GB（Yoga Slim 7x 83ED），在构建命令前设置 `X1E_SOC=x1e-78-100-16g`（等价于 `build_x1e_adt.py --soc x1e-78-100-16g`：12 个 MPIDR、14 GiB 高 DRAM、8P+4E）。对应启动项保持 `cpus=12`；补丁 0035 会把 `hw.memsize` 报告为精确 16 GiB。不设置 `X1E_SOC` 时默认行为不变。
 - **X1P-64-100 / 16 GB 机型（可选配置）**：默认 ADT 按 12 核 X1E-78-100（4+4+4）和 32 GiB DRAM 生成。若是 10 核 4+3+3 的 X1P-64-100 + 16 GB（如 Yoga Slim 7 14Q8X9 83ED），在构建命令前设置 `X1E_SOC=x1p-64-100-16g`（等价于 `build_x1e_adt.py --soc x1p-64-100-16g`：10 个 MPIDR、14 GiB 高 DRAM、7P+3E）。CPU 调频的利用率分簇取样（`x1e-cpufreq`）和内存调频（`x1e-memlat`）的 SCMI 掩码会在运行时通过 `ml_get_cpu_number()` 探测 CPU 拓扑，探测失败时回退 12 核默认。对应启动项还需把 `cpus=12` 改为 `cpus=10`，并把 `x1e-gpu-va-gib=7` 改为 `x1e-gpu-va-gib=4`（16 GB 内存）；不设置 `X1E_SOC` 时行为不变。 贡献者在 26C62 上测试的 10 核构建还包含本地显示、NVRAM 和 ADSP 修复。仅合入机型适配时曾出现 WindowServer 循环崩溃。纯主线构建在 X1P 上的启动仍待验证。[社区实测 #59](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/59)
+- USB4 身份校验按构建配置匹配 SMEM 中的 SoC ID。仅 83ED 的 `X1E_SOC=x1p-64-100-16g` 和 `X1E_SOC=x1p-64-100-32g` 构建接受 615，默认构建只接受 555。更换配置时一同重建 KC 和 ADT。此检查不读取 DMI，`local-roundtrip` 仅确认本地身份数据往返校验成功。
 - `X1E_MACOS_BUILD=custom` 跳过只对维护者那份 26C60 信任缓存的哈希校验。信任缓存要和系统盘是同一个 macOS 版本，用 4.2 里那个 IPSW 生成（只在本机 `build/` 里用，不要提交或分享）：
 
 ```bash
@@ -246,11 +247,11 @@ tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "bui
 X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
 ```
 
-如果 WindowServer 每约 5 秒中止一次，崩溃报告提到 `b3a8` 帧缓冲（菜单栏空白、没有桌面），用 `X1E_ADT_GAMUT=sRGB` 重新构建。其他情况不要设置，27.3 默认色域是 Rec2020。这个办法来自社区（#63），我们的 83ED 不需要。
+如果 WindowServer 每约 5 秒中止一次，崩溃报告提到 `b3a8` 帧缓冲（菜单栏空白、没有桌面），或使用预编译 `XnuCpuMetal.bundle` 启动 `macos-safe` 时出现 `b3a8` 黑屏仅见鼠标（#102），用 `X1E_ADT_GAMUT=sRGB` 重新构建。其他情况不要设置，27.3 默认色域是 Rec2020。这个办法来自社区（#63、#102），我们的 83ED 在默认 GPU 启动项下不需要。
 
 `26C60-control` 对照组使用步骤 4.1 的输入。将 `profile` 改为该值，重新生成配套信任缓存并构建。各组产物分别位于 `build/xnu-x1e/<profile>/efi/`。部署前按步骤 2 备份，在步骤 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 选择实验组。回退时从 Linux 用默认命令部署已备好的 `legacy` 套件。首次上机曾意外复位，详见[实测记录](benchmarks.md)。
 
-- **电池**。充电上限需将 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，两者归 `root:wheel`。重启后检查 `system_profiler SPPowerDataType`。如需命令行读写限充阈值，可在 Yoga 上编译 `clang -O2 -arch arm64 -o /usr/local/bin/x1e-battery-set tools/macos/x1e-battery-set.c` 并做 ad-hoc 签名。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用于可选的历史记录和 CPU 监测。
+- **电池**。充电上限需将 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，两者归 `root:wheel`。自启脚本激活 SMC 时还会写入 `SMCMonitorCadence=0`（`/Library/Preferences/com.apple.powerlogd.plist`）并重启 `PerfPowerServices`，否则 PowerLog 轮询 SMC 仿真会占满一个核（CPU 发热、风扇常转）。重启后检查 `system_profiler SPPowerDataType`。如需命令行读写限充阈值，可在 Yoga 上编译 `clang -O2 -arch arm64 -framework IOKit -framework CoreFoundation -o /usr/local/bin/x1e-battery-set tools/macos/x1e-battery-set.c` 并做 ad-hoc 签名。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用于可选的历史记录和 CPU 监测。
 - **摄像头**。在所选启动项追加 `x1e-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 构建本地预览，`bash tools/stage5-camera/cmio/build.sh` 构建扩展和安装器。若没有 Apple 付费开发者签名环境，已在两台 83ED（`26C60`）实测可行的免开发者账号激活流程如下：
   1. 在 `unixnu.toml` 保留原默认项（`lp-sip0=2050`）不变，另增一条非默认临时维护项，仅将 `lp-sip0=2050` 改为 `lp-sip0=2051`（放开 `CSR_ALLOW_UNTRUSTED_KEXTS` 单个 bit，使 `sysextd` 放行 ad-hoc 签名，无需开启 `systemextensionsctl developer on`）。
   2. 为避免系统相机激活后 `WindowServer` 渲染隐私指示灯（`CASecureIndicatorLayer`）因缺少 `ExclaveOS` 资产而崩溃，挂载 `/System/Volumes/Preboot` 可写并补建软链接指向系统自带原版框架（重启后 `Preboot` 自动恢复只读，不修改任何 Apple 二进制）：
@@ -261,7 +262,9 @@ X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
 
 <a id="dynamic-island"></a>
 
-**实验性 GPU 跨队列依赖跟踪**默认关闭。页表回收和缓冲区扩容无需开启此选项。仅在诊断时给独立测试项添加 `x1e-gpu-raw=1`。高并发负载下，依赖等待可能超时并拒绝提交。可在 IORegistry 查看 `X1EGpuRawWaitTimeout`。删除该参数并重启即可恢复默认路径。两种模式均保留显式栅栏同步。
+**GPU 跨队列等待**默认打开。`x1e-gpu-preempt=3` 让 WindowServer 独占高优先级的环 0，它可以插到其他程序的两次提交之间。如果这时读取对方还没画完的共享画面，屏幕上会出现上一页的残块。现在，提交前会先查对方对这些页面的写入是否完成，没完成就等，最长 80 ms；对方仍有进展时最长 240 ms。等不到就照常提交，不会拒绝。
+
+计数在 IORegistry：`X1EGpuRawWaitFromR0` / `FromR1` 是等待次数，`X1EGpuRawWaitUs` 是累计微秒，`X1EGpuRawProceeded` 是没等到就放行的次数。放行次数持续增加，说明有程序长时间占住 GPU。如需对照，加 `x1e-gpu-raw=0` 后重启即可关闭。显式栅栏同步不受影响。
 
 ### 6.2 可选：灵动岛按需显示（仅限 26C60）
 
@@ -438,6 +441,10 @@ sudo tools/deploy-esp.sh
 
 ## 8. 进入桌面后的设置
 
+### 自动亮度
+
+X1E 环境光传感器通过 ADSP FastRPC `sensor_pd` listener 工作。启用电池/QRTR 开机初始化后，显示驱动会延迟启动 listener，并每 5 秒重试 listener 和传感器探测。自动亮度无响应时，可检查 `sysctl debug.x1e_fastrpc_status` 和 `sysctl debug.x1e_als_status`。
+
 | 项目 | 做法 |
 | --- | --- |
 | **APFS 扩容** | 在启动参数里临时加上 `x1e-apfs-grow=1`，启动一次，容器就会扩满整个分区；**扩容完成后务必从 `unixnu.toml` 移除该参数** |
@@ -498,12 +505,14 @@ system_profiler SPDisplaysDataType
 
 - **冷启动后时钟停在 `2026-12-02` 无法同步（实测）**。`ArmDTPlatform` 在无硬件 RTC 读回时以 `2026-12-02` 作为开机底值，联网后由 `timed` 通过 NTP 校回。若本机代理工具开启了 **TUN + Fake-IP** 模式，需对 UDP 123 配置直连（`DST-PORT,123,DIRECT`）并在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 与 `time*.g.aaplimg.com`，否则 `timed` 会因 Fake-IP 超时无法校时。
 - **「系统设置 → 用户与群组」修改登录密码报 `5103`（实测）**。由于缺少 Apple SEP，`SecureToken` 不可用，属于当前架构限制而非装机损坏。
+  新建账户或改密码后登录总显示密码错误时，用管理员账户运行 `sudo bash tools/macos/x1e-fix-user.sh 用户名`，按提示重新设置密码。它会先备份原记录，失败时还原。
 - **Apple 账户登录卡住并超时（`akd` 返回 `-7029`）或 iCloud 照片不同步（[社区实测 #69](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/69)）**。Wi-Fi 驱动必须上报 en0 链路质量；可用 `echo 'show State:/Network/Interface/en0/LinkQuality' | scutil` 检查（应返回 20、50 或 100，而不是缺失或 -2）。iCloud 照片同步还需要 DuetActivityScheduler：不要把 `/usr/libexec/dasd` 放进 `k27-deny-exec`（默认 `config/unixnu.toml` 已不包含它）。
 - **已知预期现象（勿误判为故障）**。冷启动 Wi-Fi 自动关联约需 90–100 秒；开机偶发一次 `locationd` 报告（系统自动拉起）与日志里的 `MTLAssetUpgraderD` / `akd BAA failed` 均属已知背景噪声，不影响日常使用。
 - **新开的 AppKit 应用只弹图标或卡住（窗口恢复）**。若应用卡在 `_NSPersistentUIEstablishTalagentCommunication`，保持 `com.apple.talagent` 禁用。启用它会启动 `talagentd`，但它从不回应 `com.apple.window_proxies` 请求，会让每个新启动的 AppKit 应用阻塞。恢复方法：运行 `launchctl disable gui/501/com.apple.talagent`、`launchctl bootout gui/501/com.apple.talagent`，并结束仍在运行的 `talagentd`（从 `launchctl print gui/501/com.apple.talagent` 读取 `pid` 后执行 `kill -9 <pid>`）。`bootout` 之后查询会立刻以 `error = 3: No such process` 失败；这是预期且无害的（窗口恢复被禁用）。
 - **“隐私与安全性”面板卡住，或 `mobileactivationd`/`ospredictiond` 的调用方挂起**。启动参数带 `k27-deny-exec` 时，补丁 0022 会把这些守护进程重定向到 `/usr/local/libexec/x1e-absentd`；如果缺少该文件，launchd 会接受作业声明的 Mach 服务但永远无法启动守护进程，同步 XPC 调用方就会一直等待。按第 4.2 步安装替身后，确认 `sudo launchctl print system/com.apple.mobileactivationd` 显示正在运行的进程，而不是 `spawn scheduled`，并且 `posix_spawn(/usr/libexec/mobileactivationd), error 0x1 ...` 日志不再出现。可用 `XPC_SERVICE_NAME=com.apple.mobileactivationd X1E_ABSENTD_DRYRUN=1 /usr/local/libexec/x1e-absentd` 试运行。安装替身后，如需正常的 Communication Trust 功能，可以让 `com.apple.communicationtrustd` 和 `com.apple.cmfsyncagent` 保持启用；`com.apple.talagent` 仍需保持禁用。
 - **`failed lookup ... error = 3: No such process`**。对可选或被有意禁用的服务来说这是正常日志，不是启用它们的理由。不要仅仅为了消除这条日志而启用 `com.apple.talagent`。
 - **本镜像上的诊断**：`ps`/`pgrep`/`pkill` 可能挂起；优先使用 `launchctl`、`sample <pid>` 和 `/usr/bin/log`。
+- **Chromium / Electron 大内存保留区自然对齐（39-bit VA）**：补丁 `0051-x1e-large-anon-mmap-natural-align.patch` 默认对 `>= 256 MiB` 的非固定 64 位 `PROT_NONE` 匿名 `mmap()` 按最大 2 的幂因子（上限 128 GiB）自然对齐，并在碎片化时逐级减半回退至原版 16 KiB 对齐，避免 V8 / Oilpan / PartitionAlloc 触发 2 倍超额保留导致 448 GiB VA 耗尽崩溃。如需临时回退到原版分配策略，可执行 `sudo sysctl -w debug.x1e_mmap_large_align=0`（可用 `sysctl debug.x1e_mmap_large_align_hits` 查看命中次数）。
 - **macOS 卡住或黑屏**：长按电源键关机，再开机就会按原来的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次启动的内核日志**：macOS 的驱动会把日志写到 iSC 分区尾部的 512 KiB 环形缓冲区。回到 Linux 后执行：
 
