@@ -23,24 +23,12 @@ jobs:
       - name: Stage sources for upstream build scripts
         run: |
           WORK="$HOME/x1e-native-metal"
-          mkdir -p "$WORK/patches"
+          mkdir -p "$WORK/patches" "$WORK/photos"
           cp -a tools/stage4-native-metal/patches/. "$WORK/patches/"
-          cp -a tools/stage4-native-metal/rust-pac-rewrite.py \
-                tools/stage4-native-metal/prepare-air-sources.py \
-                tools/stage4-native-metal/prepare-pm4-sources.py \
-                tools/stage4-native-metal/prepare-frontend.py \
-                tools/stage4-native-metal/X1EAirDigest.hpp \
-                tools/stage4-native-metal/X1EMetalPackCache.hpp \
-                tools/stage4-native-metal/X1EAirCompilerPool.hpp \
-                tools/stage4-native-metal/X1ENpuOffload.hpp \
-                tools/stage4-native-metal/X1EMpsGraphNpuCompiler.hpp \
-                tools/stage4-native-metal/X1EMpsGraphNpuProfile.hpp \
-                tools/stage4-native-metal/X1ESurfaceFence.hpp \
-                tools/stage4-native-metal/X1EThreadgroup.hpp \
-                tools/stage4-native-metal/X1EMipWrite.hpp \
-                tools/stage4-native-metal/X1EFreeWakeup.hpp \
-                tools/stage4-native-metal/LICENSE.NativeMetal \
-                "$WORK/"
+          if [ -d tools/stage4-native-metal/photos ]; then
+            cp -a tools/stage4-native-metal/photos/. "$WORK/photos/"
+          fi
+          find tools/stage4-native-metal -maxdepth 1 -type f -exec cp -a {} "$WORK/" \;
 
       - name: Prepare NativeMetal and Mesa
         run: |
