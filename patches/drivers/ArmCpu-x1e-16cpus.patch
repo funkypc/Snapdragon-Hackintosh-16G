@@ -16,9 +16,9 @@
 -volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];   // per logical core: architectural timer interrupts and SGI 0 taken
 +volatile uint32_t armcpu_core_timer[ARMCPU_SMP_SLOTS], armcpu_core_sgi[ARMCPU_SMP_SLOTS];   // per logical core: architectural timer interrupts and SGI 0 taken
  static bool gSpiIpi = false;                // boot-arg armcpu-spi-ipi=1: IPIs are software-pended SPIs 1008+core routed to that core (ICC_SGI1R_EL1 generates nothing on this board)
- static bool gSelfIpi = true;                // every core sends itself SGI 0 from initCPU: XNU clears SIGPdisabled only when the core takes its first IPI, and until then cpu_idle() returns at once and the core spins at 100% (armcpu-self-ipi=0 disables)
- // Reported as powergate_latency: how long a delay may spin before blocking is worth it. A vCPU's WFI returns as soon as an
-@@ -40,13 +42,12 @@
+ static bool gSelfIpi = false;               // boot-arg armcpu-self-ipi=1: every core sends itself SGI 0 from initCPU
+ volatile uint32_t armcpu_irq_phase = 0,armcpu_irq_id = 1023;
+@@ -37,13 +39,12 @@
  // Secondary-CPU bring-up evidence (sheng-smp=1). Step values: 1 nub started, 2 registered, 3 start thread running,
  // 4 PSCI CPU_ON issued, 5 entered initCPU on the new core, 6 GIC redistributor ready, 7 running.
  volatile uint32_t armcpu_smp_requested = 0, armcpu_smp_running = 0, armcpu_smp_conduit = 0;
@@ -27,15 +27,17 @@
  // System registers seen on each secondary core at initCPU entry: CurrentEL, SCTLR_EL1, TCR_EL1, MAIR_EL1 (low words), MIDR_EL1.
 -volatile uint32_t armcpu_smp_sys[8][5], armcpu_boot_sys[5];
 -volatile int32_t armcpu_smp_psci_rc[8];
+-}
+-
+-#define ARMCPU_SMP_SLOTS 8
 +volatile uint32_t armcpu_smp_sys[ARMCPU_SMP_SLOTS][5], armcpu_boot_sys[5];
 +volatile int32_t armcpu_smp_psci_rc[ARMCPU_SMP_SLOTS];
- }
- 
--#define ARMCPU_SMP_SLOTS 8
++}
++
  
  class ArmCpu : public IOCPU {
    OSDeclareDefaultStructors (ArmCpu)
-@@ -566,7 +567,7 @@
+@@ -519,7 +520,7 @@
      __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
      armcpu_smp_seen_mpidr[logicalId] = static_cast<uint32_t> (mpidr);
      // A failure is recorded and the core parked (rather than a panic that hides the other cores' state).
@@ -44,9 +46,9 @@
      if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; for (;;) { __asm__ volatile ("wfe"); } }
      armcpu_smp_step[logicalId] = 6;
      enableGic ();
-@@ -579,7 +580,8 @@
-     gSpiCpuAffinity[logicalId] = affinity & 0xff00ffffffULL;
-     __atomic_store_n (&gSpiCpuReady[logicalId], 1, __ATOMIC_RELEASE);
+@@ -530,7 +531,8 @@
+     enableCPUTimeBase (true);
+     setCPUState (kIOCPUStateRunning);
      armcpu_smp_step[logicalId] = 7;
 -    armcpu_smp_running = armcpu_smp_running + 1;
 +    uint32_t runningNow = __atomic_add_fetch (&armcpu_smp_running, 1U, __ATOMIC_ACQ_REL);
@@ -54,7 +56,7 @@
      // XNU clears SIGPdisabled for a core the first time that core takes an IPI, and cpu_signal() silently skips a core until then; Apple's
      // CPU driver provokes it with a self-IPI from initCPU (osfmk/kern/machine.c, processor_up).
      if (gSelfIpi) { signalCPU (this); }
-@@ -639,7 +641,12 @@
+@@ -577,7 +579,12 @@
        armcpu_irq_phase=4;
        if (ipi_handler != nullptr) { ipi_handler (); }
        armcpu_irq_phase=5;
@@ -68,7 +70,7 @@
        armcpu_ipi_interrupts = armcpu_ipi_interrupts + 1;
        armcpu_core_sgi[logicalId & 7] = armcpu_core_sgi[logicalId & 7] + 1;
        armcpu_irq_phase = 4;
-@@ -835,6 +837,10 @@
+@@ -772,6 +779,10 @@
    armcpu_smp_step[logicalId] = 4;
    int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
    armcpu_smp_psci_rc[logicalId] = static_cast<int32_t> (result);
