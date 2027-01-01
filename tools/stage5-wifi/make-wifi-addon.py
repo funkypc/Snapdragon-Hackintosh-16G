@@ -37,7 +37,8 @@ def read_firmware(directory: Path, name: str) -> bytes:
     if zst.is_file():
         if not shutil.which("zstd"):
             raise FileNotFoundError(f"found {zst} but 'zstd' is not installed to decompress it")
-        return subprocess.check_output(["zstd", "-dc", str(zst)])
+        with zst.open("rb") as f:
+            return subprocess.check_output(["zstd", "-dc"], stdin=f)
     raise FileNotFoundError(f"missing firmware {raw} (and {zst})")
 
 
